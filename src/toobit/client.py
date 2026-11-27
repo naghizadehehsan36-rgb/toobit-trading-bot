@@ -57,7 +57,7 @@ class ToobitFuturesClient:
         except json.JSONDecodeError as exc:
             raise ToobitAPIError("Toobit returned invalid JSON") from exc
         if isinstance(data, dict) and "code" in data and data.get("code") != 200:
-            raise ToobitAPIError(f"Toobit API error {data.get(chr(99)+chr(111)+chr(100)+chr(101))}: {data.get(chr(109)+chr(115)+chr(103))}")
+            raise ToobitAPIError(f"Toobit API error {data.get('code')}: {data.get('msg')}")
         return data
 
     def get_exchange_info(self) -> dict[str, Any]:
