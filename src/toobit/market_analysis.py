@@ -159,8 +159,8 @@ def analyze_symbol(
 
     last5 = c5[-1]
     prior12 = c5[-13:-1]
-    atr5 = _atr(c5)
-    atr15 = _atr(c15)
+    atr5 = _atr(c5[:-1])
+    atr15 = _atr(c15[:-1])
     min5 = max(D("0.8"), atr5 / last5.close * D("100"))
     min15 = max(D("1.5"), atr15 / c15[-1].close * D("100"))
     move5 = (last5.close / c5[-2].close - D("1")) * D("100")
