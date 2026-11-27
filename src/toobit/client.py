@@ -639,7 +639,7 @@ class ToobitFuturesClient:
 
     def get_order_book_snapshot(
         self, symbol: str, *, limit: int = 100
-    ) -> tuple[dict[str, Any], int]:
+    ) -> tuple[dict[str, Any], float]:
         """Fetch one live depth snapshot and return its measured REST round-trip ms."""
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
@@ -649,7 +649,7 @@ class ToobitFuturesClient:
         data = self._request(
             "GET", "/quote/v1/depth", {"symbol": symbol, "limit": limit}
         )
-        rtt_ms = int((time.monotonic() - started) * 1000)
+        rtt_ms = (time.monotonic() - started) * 1000
         if (
             not isinstance(data, dict) or not {"t", "b", "a"}.issubset(data)
             or not isinstance(data["b"], list) or not isinstance(data["a"], list)
