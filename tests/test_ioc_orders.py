@@ -148,13 +148,16 @@ class IocOrderClientTests(unittest.TestCase):
         }), \
              patch.object(self.client, "get_futures_positions", return_value=[position]), \
              patch.object(self.client, "get_contract", return_value=self.contract), \
-             patch.object(self.client, "set_position_stop_loss", return_value={"verified": True}) as set_stop:
+             patch.object(self.client, "set_position_stop_loss", return_value={"verified": True}) as set_stop, \
+             patch.object(self.client, "_request", return_value={"serverTime": 1700000000000}), \
+             patch("toobit.client.save_position_state") as save_state:
             result = self.client.place_ioc_entry_and_protect(
                 symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
                 planned_total_risk_usdt="0.20", allow_live_order=True,
             )
         self.assertTrue(result["protected"])
         self.assertEqual(result["initialStopPrice"], Decimal("96.8"))
+        save_state.assert_called_once()
         set_stop.assert_called_once_with(
             "BTC-SWAP-USDT", "LONG", Decimal("96.8"), trigger_by="MARK_PRICE"
         )
