@@ -2,15 +2,15 @@
 
 A Python bot foundation for Toobit USDT-M perpetual futures.
 
-## Strategy scoring foundation
+## Read-only market monitoring
 
-- `src/toobit/scoring.py` implements the approved direction-specific 0–100 component scores using Decimal arithmetic.
-- Composite score: 30% five-minute movement, 30% fifteen-minute movement, 25% volume expansion, and 15% one-hour trend.
-- Movement scores interpolate from the required threshold to 3× that threshold.
-- Volume score interpolates from 2× to 6× the mean of the previous 20 completed five-minute candles.
-- One-hour trend score interpolates from 0.5% to 2% in the candidate direction.
-- Candidate ranking defaults to a minimum total score of 75 and returns at most the top 10.
-- These are pure calculation helpers only. Market-data collection, ATR/EMA filters, breakout validation, liquidity checks, and scheduled scanning are not implemented yet.
+- `src/toobit/market_data.py` wraps documented public Futures market endpoints: server time, 24h contract tickers, book tickers, historical klines, depth, funding rates and open interest.
+- Historical klines require explicit `startTime` and `endTime`; the scanner requests a 700-bar five-minute window so it can construct complete 15m and 1h candles.
+- `src/toobit/market_analysis.py` validates completed candles, builds 15m/1h bars, calculates ATR(14), EMA20/EMA50, checks 12-candle breakouts, 24h turnover, volume expansion, spread, funding extremes, and the approved ATR entry-distance / oversized-candle rules.
+- `src/toobit/scoring.py` implements direction-specific 0–100 component scores using Decimal arithmetic: 30% five-minute movement, 30% fifteen-minute movement, 25% volume expansion, and 15% one-hour trend. Movement scores interpolate from the required threshold to 3× that threshold; volume from 2× to 6× prior-20-candle mean; trend from 0.5% to 2%. Minimum total score is 75.
+- `src/toobit/scan.py` produces a read-only watchlist, at most 10 Long and 10 Short candidates, and the strongest candidate. It has no order-placement calls.
+- `.github/workflows/toobit-market-scan.yml` runs the scan every five minutes and can also be started manually. It uses public market-data endpoints and no API secrets.
+- **Not execution-ready:** the order-book depth requirement of at least 3× the eventual order value cannot be checked until risk sizing determines the order size. OI change scoring, final slippage/depth validation, and the remaining execution safeguards are not yet connected. The report marks depth validation as pending. A watchlist candidate is not permission to trade.
 
 ## Live leverage API integration
 
