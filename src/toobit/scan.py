@@ -120,7 +120,13 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             }
         except (ValueError, ToobitAPIError, KeyError, TypeError):
             oi_sample_failures += 1
-    save_history(oi_state_path, oi_history)
+    oi_persistence_error = False
+    if universe:
+        try:
+            save_history(oi_state_path, oi_history)
+        except OSError:
+            # Persistence is optional telemetry; it must not disable price-based scanning.
+            oi_persistence_error = True
 
     candidates: list[dict] = []
     symbol_rejections: Counter[str] = Counter()
@@ -260,6 +266,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             ),
             "ranking_effect": "NONE_PENDING_CALIBRATION",
             "sampling_limit_per_scan": 20,
+            "persistence_error": oi_persistence_error,
         },
         "note": "Watchlist only. OI is sampled for up to 20 liquid symbols and is informational only; order-size depth, full execution safeguards, and live trading are not enabled.",
     }
