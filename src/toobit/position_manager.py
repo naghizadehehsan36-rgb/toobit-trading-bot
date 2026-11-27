@@ -154,7 +154,7 @@ def manage_position_once(
         if not tick.is_finite() or tick <= 0:
             raise PositionManagementError("Invalid PRICE_FILTER tick size")
         raw_stop = stop_price_from_entry(entry, effective_leverage, side, updated["stop_roi_percent"])
-        rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
+        rounding = ROUND_CEILING if side == "LONG" else ROUND_FLOOR
         stop_price = (raw_stop / tick).to_integral_value(rounding=rounding) * tick
         mark = client.get_mark_price(symbol)
         if (side == "LONG" and stop_price >= mark) or (side == "SHORT" and stop_price <= mark):
