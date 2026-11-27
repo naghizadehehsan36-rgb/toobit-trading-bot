@@ -578,11 +578,6 @@ class ToobitFuturesClient:
                 raise ToobitAPIError("Cannot validate protective stop before emergency close") from exc
             if stop_quantity != 0 and stop_quantity < quantity:
                 raise ToobitAPIError("Protective Mark Price stop does not cover the full position")
-            if (normalized_side == "LONG" and stop_price >= mark_price) or (
-                normalized_side == "SHORT" and stop_price <= mark_price
-            ):
-                raise ToobitAPIError("Protective stop is on the wrong side of Mark Price; refusing IOC close")
-
             contract = self.get_contract(symbol)
             minimum, step = contract_quantity_rules(contract)
             if quantity < minimum or quantity % step != 0:
