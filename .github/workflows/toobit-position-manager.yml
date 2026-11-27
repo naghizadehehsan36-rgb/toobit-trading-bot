@@ -1,0 +1,62 @@
+name: Toobit position manager
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: toobit-position-manager
+  cancel-in-progress: false
+
+jobs:
+  manage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Locate previous position state
+        id: previous_state
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/find_previous_position_artifact.py
+
+      - name: Restore previous position state
+        if: steps.previous_state.outputs.run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: position-state
+          path: .state
+          run-id: ${{ steps.previous_state.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Reconcile position and enforce risk controls
+        env:
+          PYTHONPATH: src
+          TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
+          TOOBIT_API_SECRET: ${{ secrets.TOOBIT_API_SECRET }}
+          TOOBIT_POSITION_MANAGER_ENABLED: ${{ vars.TOOBIT_POSITION_MANAGER_ENABLED }}
+          TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
+          TOOBIT_POSITION_STATE_PATH: .state/open_position.json
+          TOOBIT_DAILY_STATE_PATH: .state/daily_risk.json
+        run: python scripts/manage_position_once.py
+
+      - name: Persist position and daily risk state
+        if: always() && hashFiles('.state/**') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: position-state
+          path: .state/
+          retention-days: 30
+          if-no-files-found: error
