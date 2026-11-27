@@ -873,28 +873,32 @@ class ToobitFuturesClient:
             # Never retry an entry request with a new client order ID.
             entry_error = exc
 
-        try:
-            positions = self.get_futures_positions(symbol=symbol, side=normalized_side)
-        except Exception as exc:
-            raise ToobitAPIError(
-                f"CRITICAL: IOC may have filled but position state cannot be read; "
-                f"manual exchange account check required. entry_error={entry_error}; read_error={exc}"
-            ) from exc
-        open_positions = [
-            row for row in positions
-            if row.get("symbol") == symbol and row.get("side") == normalized_side
-            and Decimal(str(row.get("position", "0"))) > 0
-        ]
+        deadline = time.monotonic() + 5.0
+        open_positions: list[dict[str, Any]] = []
+        last_position_error: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                positions = self.get_futures_positions(symbol=symbol)
+                open_positions = [
+                    row for row in positions
+                    if row.get("symbol") == symbol
+                    and Decimal(str(row.get("position", "0"))) > 0
+                ]
+                last_position_error = None
+                if open_positions:
+                    break
+            except Exception as exc:
+                last_position_error = exc
+            time.sleep(0.2)
         if not open_positions:
-            if entry_error is not None:
-                raise ToobitAPIError(
-                    f"IOC entry outcome could not be confirmed; no position currently visible; "
-                    f"do not retry automatically. error={entry_error}"
-                ) from entry_error
-            return {"opened": False, "protected": False, "entry": entry_result}
-        if len(open_positions) != 1:
             raise ToobitAPIError(
-                "CRITICAL: multiple matching positions found after IOC; automatic protection is ambiguous"
+                f"CRITICAL: IOC fill may exist but no exchange position became visible within 5 seconds; "
+                f"do not retry; manually reconcile the account. entry_error={entry_error}; "
+                f"position_error={last_position_error}"
+            )
+        if len(open_positions) != 1 or open_positions[0].get("side") != normalized_side:
+            raise ToobitAPIError(
+                "CRITICAL: exchange position side/count differs from IOC intent; manual reconciliation required"
             )
 
         position = open_positions[0]
