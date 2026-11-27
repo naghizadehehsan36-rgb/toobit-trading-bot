@@ -16,7 +16,7 @@ def main() -> int:
         print("Missing GitHub Actions environment; starting OI warm-up.")
         return 0
 
-    url = f"https://api.github.com/repos/{repository}/actions/artifacts?name=oi-history&per_page=100"
+    url = f"https://api.github.com/repos/{repository}/actions/artifacts?name=bot-state&per_page=100"
     request = urllib.request.Request(
         url,
         headers={
