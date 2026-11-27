@@ -609,7 +609,7 @@ class ToobitFuturesClient:
                 try:
                     queried = self._request(
                         "GET", "/api/v1/futures/order",
-                        {"clientOrderId": client_id, "category": "USDT"}, signed=True,
+                        {"origClientOrderId": client_id, "category": "USDT"}, signed=True,
                     )
                     if not isinstance(queried, dict) or queried.get("clientOrderId") != client_id:
                         raise ToobitAPIError("Could not reconcile ambiguous IOC close by clientOrderId")
