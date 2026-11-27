@@ -640,7 +640,8 @@ class ToobitFuturesClient:
     def place_ioc_limit_order(
         self, *, symbol: str, plan: IocLimitPlan,
         quantity_contracts: Decimal | str | int | float,
-        book_age_ms: int, planned_total_risk_usdt: Decimal | str | int | float,
+        book_timestamp_ms: int, exchange_server_time_ms: int,
+        planned_total_risk_usdt: Decimal | str | int | float,
         allow_live_order: bool = False, reconcile_timeout_seconds: float = 3.0,
     ) -> dict[str, Any]:
         """Submit one explicitly enabled IOC opening order and reconcile its final fill.
@@ -653,8 +654,14 @@ class ToobitFuturesClient:
             raise ToobitAPIError("Live order gate is closed; explicit code and environment opt-in are both required")
         if not symbol or not symbol.strip() or not isinstance(plan, IocLimitPlan):
             raise ValueError("symbol and a validated IocLimitPlan are required")
-        if not isinstance(book_age_ms, int) or not 0 <= book_age_ms <= 2000:
-            raise ToobitAPIError("Order book is stale or its age is unknown; refusing IOC order")
+        if (
+            not isinstance(book_timestamp_ms, int)
+            or not isinstance(exchange_server_time_ms, int)
+            or book_timestamp_ms <= 0
+            or exchange_server_time_ms < book_timestamp_ms
+            or exchange_server_time_ms - book_timestamp_ms > 2000
+        ):
+            raise ToobitAPIError("Order book is stale, future-dated, or its age is unknown; refusing IOC order")
         quantity = Decimal(str(quantity_contracts))
         risk = Decimal(str(planned_total_risk_usdt))
         if not quantity.is_finite() or quantity <= 0:
@@ -675,8 +682,14 @@ class ToobitFuturesClient:
             raise ToobitAPIError("Contract has no PRICE_FILTER; refusing IOC order")
         price_filter = next(row for row in contract["filters"] if row.get("filterType") == "PRICE_FILTER")
         tick = Decimal(str(price_filter.get("tickSize", "0")))
-        if tick <= 0 or plan.limit_price % tick != 0:
-            raise ToobitAPIError("IOC price does not conform to current exchange tick size")
+        minimum_price = Decimal(str(price_filter.get("minPrice", "0")))
+        maximum_price = Decimal(str(price_filter.get("maxPrice", "0")))
+        if (
+            tick <= 0 or minimum_price <= 0 or maximum_price < minimum_price
+            or plan.limit_price % tick != 0
+            or plan.limit_price < minimum_price or plan.limit_price > maximum_price
+        ):
+            raise ToobitAPIError("IOC price does not conform to current exchange PRICE_FILTER")
         try:
             minimum_contracts, quantity_step = contract_quantity_rules(contract)
         except ValueError as exc:
