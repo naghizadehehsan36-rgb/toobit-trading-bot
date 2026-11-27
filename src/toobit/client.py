@@ -78,6 +78,16 @@ class ToobitFuturesClient:
                 return contract
         raise ToobitAPIError(f"Futures contract not found: {symbol}")
 
+    def get_futures_balance(self) -> list[dict[str, Any]]:
+        """Read the authenticated USDT-M futures wallet balance (no trading action)."""
+        data = self._request("GET", "/api/v1/futures/balance", signed=True)
+        if not isinstance(data, list):
+            raise ToobitAPIError("Unexpected futures balance response: expected a list")
+        for row in data:
+            if not isinstance(row, dict) or "coin" not in row:
+                raise ToobitAPIError("Malformed futures balance row")
+        return data
+
     def get_risk_limits(self, symbol: str) -> list[dict[str, Any]]:
         self.get_contract(symbol)
         data = self._request("GET", "/api/v1/futures/riskLimits", {"symbol": symbol})
