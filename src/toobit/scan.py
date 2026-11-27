@@ -71,6 +71,10 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
     # Use a fresh server timestamp after receiving the book ticker snapshot.
     server_time = market.server_time()
     _check_clock(server_time)
+    # Reuse the validated exchange/local clock offset during this scan. This
+    # avoids one extra time-endpoint request per symbol while preserving a
+    # fresh local timestamp for each per-symbol depth snapshot.
+    clock_offset_ms = server_time - int(time.time() * 1000)
 
     universe = []
     for symbol, ticker in ticker_by_symbol.items():
