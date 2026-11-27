@@ -573,9 +573,10 @@ class ToobitFuturesClient:
             try:
                 stop_quantity = Decimal(str(active[0].get("origQty", "0")))
                 stop_price = Decimal(str(active[0]["stopPrice"]))
-                mark_price = self.get_mark_price(symbol)
             except Exception as exc:
                 raise ToobitAPIError("Cannot validate protective stop before emergency close") from exc
+            if not stop_price.is_finite() or stop_price <= 0:
+                raise ToobitAPIError("Protective Mark Price stop price is invalid")
             if stop_quantity != 0 and stop_quantity < quantity:
                 raise ToobitAPIError("Protective Mark Price stop does not cover the full position")
             contract = self.get_contract(symbol)
