@@ -702,8 +702,15 @@ class ToobitFuturesClient:
         positions = self.get_futures_positions()
         if any(Decimal(str(row.get("position", "0"))) > 0 for row in positions):
             raise ToobitAPIError("An account position already exists; maximum-one-position rule")
-        if self.get_open_regular_orders():
+        existing_orders = self.get_open_regular_orders()
+        if len(existing_orders) >= 1000:
+            raise ToobitAPIError("Open-order result reached API page limit; cannot verify account is clear")
+        if existing_orders:
             raise ToobitAPIError("Existing regular orders found; refusing a second entry")
+        if self.get_open_algo_orders(stop_category="STOP") or self.get_open_algo_orders(
+            stop_category="STOP_PROFIT_LOSS"
+        ):
+            raise ToobitAPIError("Existing active conditional/TP-SL orders found; refusing a second entry")
         client_id = "bot-ioc-" + uuid.uuid4().hex[:24]
         body = {
             "symbol": symbol,
@@ -757,6 +764,11 @@ class ToobitFuturesClient:
                     f"IOC remainder could not be canceled/reconciled; manual account check required; "
                     f"clientOrderId={client_id}; error={exc}"
                 ) from exc
+        if order.get("status") not in {"FILLED", "CANCELED", "REJECTED"}:
+            raise ToobitAPIError(
+                f"IOC order is not terminal after cancel/reconciliation: {order.get('status')}; "
+                f"clientOrderId={client_id}"
+            )
 
         try:
             original = Decimal(str(order["origQty"]))
@@ -771,6 +783,10 @@ class ToobitFuturesClient:
             raise ToobitAPIError("IOC final quantity does not reconcile with submitted order")
         if executed > 0 and average <= 0:
             raise ToobitAPIError("Non-zero IOC fill has no valid average fill price")
+        if executed > 0 and plan.side == "LONG" and average > plan.limit_price:
+            raise ToobitAPIError("Average LONG fill price exceeded the IOC limit price")
+        if executed > 0 and plan.side == "SHORT" and average < plan.limit_price:
+            raise ToobitAPIError("Average SHORT fill price breached the IOC limit price")
         if executed == 0 and average != 0:
             raise ToobitAPIError("Zero-fill IOC has an unexpected average fill price")
         if limit_price != plan.limit_price:
