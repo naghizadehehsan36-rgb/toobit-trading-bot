@@ -665,6 +665,8 @@ class ToobitFuturesClient:
             raise ValueError("invalid IOC plan side")
         if plan.exchange_side != ("BUY" if plan.side == "LONG" else "SELL"):
             raise ValueError("IOC plan exchange side does not match position side")
+        if plan.max_slippage_pct < 0 or plan.max_slippage_pct > Decimal("0.30"):
+            raise ToobitAPIError("IOC plan exceeds the approved 0.30% slippage ceiling")
 
         contract = self.get_contract(symbol)
         if contract.get("quoteAsset") != "USDT" or contract.get("inverse") is True:
@@ -675,6 +677,12 @@ class ToobitFuturesClient:
         tick = Decimal(str(price_filter.get("tickSize", "0")))
         if tick <= 0 or plan.limit_price % tick != 0:
             raise ToobitAPIError("IOC price does not conform to current exchange tick size")
+        try:
+            minimum_contracts, quantity_step = contract_quantity_rules(contract)
+        except ValueError as exc:
+            raise ToobitAPIError(f"Cannot validate IOC contract quantity: {exc}") from exc
+        if quantity < minimum_contracts or quantity % quantity_step != 0:
+            raise ToobitAPIError("IOC quantity violates current LOT_SIZE/minTradePrecision rules")
 
         # This bot is single-position and single-entry: no existing positions
         # or open regular orders are allowed anywhere on the account.
