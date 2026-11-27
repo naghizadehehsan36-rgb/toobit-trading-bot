@@ -74,6 +74,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
     clock_offset_ms = server_time - int(time.time() * 1000)
 
     universe = []
+    universe_exclusions: Counter[str] = Counter()
     for symbol, ticker in ticker_by_symbol.items():
         try:
             turnover = _decimal(ticker["qv"], "24h quote volume")
@@ -89,7 +90,6 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
     candidates: list[dict] = []
     symbol_rejections: Counter[str] = Counter()
     direction_rejections: Counter[str] = Counter()
-    universe_exclusions: Counter[str] = Counter()
     skipped = 0
     failures = 0
     failure_reasons: Counter[str] = Counter()
