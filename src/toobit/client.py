@@ -25,6 +25,7 @@ from .sizing import PositionPlan, calculate_position_plan, contract_quantity_rul
 from .leverage import select_max_leverage
 from .execution_guard import build_ioc_limit_plan
 from .risk import stop_price_from_entry
+from .position_state import create_position_state, save_position_state
 
 
 class ToobitAPIError(RuntimeError):
@@ -945,6 +946,15 @@ class ToobitFuturesClient:
             )
             if protection.get("verified") is not True:
                 raise ToobitAPIError("Exchange-side Mark Price stop did not pass read-back verification")
+            server_clock = self._request("GET", "/api/v1/time")
+            opened_at_ms = int(server_clock["serverTime"])
+            position_state = create_position_state(
+                symbol=symbol, side=normalized_side,
+                quantity_contracts=actual_quantity, entry_price=actual_entry,
+                opened_at_ms=opened_at_ms,
+            )
+            state_path = os.getenv("TOOBIT_POSITION_STATE_PATH", ".state/open_position.json")
+            save_position_state(state_path, position_state)
         except Exception as stop_error:
             try:
                 close_result = self.flash_close_position(symbol, normalized_side)
