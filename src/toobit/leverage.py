@@ -61,9 +61,13 @@ def select_max_leverage(
     for index, tier in enumerate(ordered):
         if index and previous_max is not None and tier.min_notional < previous_max:
             raise ValueError(f"Overlapping leverage tiers returned for {symbol}")
-        if tier.min_notional <= notional and (
-            tier.max_notional is None or notional <= tier.max_notional
-        ):
+        is_last = index == len(ordered) - 1
+        in_upper_bound = (
+            tier.max_notional is None
+            or notional < tier.max_notional
+            or (is_last and notional == tier.max_notional)
+        )
+        if tier.min_notional <= notional and in_upper_bound:
             matches.append(tier)
         previous_max = tier.max_notional
     if len(matches) != 1:
