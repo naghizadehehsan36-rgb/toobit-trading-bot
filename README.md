@@ -26,6 +26,17 @@ The agreed strategy expresses profit and loss as a percentage of the margin allo
 
 `src/toobit/risk.py` contains pure calculations for the locked ROI level and its corresponding linear-contract trigger price. It is not an exchange execution module: fees, funding, slippage, liquidation distance, exchange order parameters, and accepted-stop verification still need to be handled before live trading. The stop must be placed and maintained on the exchange; a five-minute GitHub Actions poll alone is not protective enough.
 
+## Position monitoring and exchange-side stop API
+
+- `get_futures_positions(symbol=None, side=None)` reads open USDT-M positions from `GET /api/v1/futures/positions`.
+- `set_position_stop_loss(...)` is an explicit live-account mutation using `POST /api/v1/futures/position/trading-stop` and hard-requires `MARK_PRICE`. It refuses to proceed unless exactly one matching open position is returned.
+- The stop endpoint is implemented but is not called by the scheduled connection check or any automatic trading loop. A successful API response still needs a follow-up query of open TP/SL orders to verify the stop is active and covers the intended quantity.
+- Stop ROI calculations remain in `src/toobit/risk.py`. They are pure calculations and are not yet connected to a persistent peak-ROI tracker or automated stop amendment loop.
+
+## Live execution safeguards and status
+
+The repository is intentionally not yet authorized to open live positions. No automated entry, quantity sizing, max-loss cap, isolated-margin enforcement, persistent peak-ROI state, scheduled five-minute strategy runner, or end-to-end stop verification is enabled. These are required before a controlled live trial. Do not enable live execution merely because the read-connection workflow succeeds.
+
 ## Credentials
 
 Set `TOOBIT_API_KEY` and `TOOBIT_API_SECRET` as environment variables or protected GitHub Actions secrets. Never put credentials in source code or chat. Create a key with Futures/Contracts permission and withdrawals disabled.
