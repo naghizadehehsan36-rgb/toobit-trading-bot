@@ -747,6 +747,7 @@ class ToobitFuturesClient:
                     break
                 last_error = ToobitAPIError(f"IOC order remains non-terminal: {status}")
             except Exception as exc:
+                order = None
                 last_error = exc
             time.sleep(0.15)
 
