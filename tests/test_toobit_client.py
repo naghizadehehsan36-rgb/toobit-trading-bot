@@ -40,6 +40,57 @@ class ToobitFuturesClientTests(unittest.TestCase):
         self.client._request.assert_called_once_with("GET", "/api/v1/futures/balance", signed=True)
         self.assertEqual(result[0]["coin"], "USDT")
 
+    def test_get_futures_positions_uses_signed_read_endpoint(self):
+        row = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
+            "available": "1", "avgPrice": "50000", "leverage": "2",
+            "marginType": "ISOLATED",
+        }
+        self.client._request = Mock(return_value=[row])
+        result = self.client.get_futures_positions("BTC-SWAP-USDT", "long")
+        self.client._request.assert_called_once_with(
+            "GET", "/api/v1/futures/positions",
+            {"symbol": "BTC-SWAP-USDT", "side": "LONG"}, signed=True
+        )
+        self.assertEqual(result, [row])
+
+    def test_set_position_stop_loss_requires_open_position_and_mark_price(self):
+        self.client.get_futures_positions = Mock(return_value=[{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
+            "available": "1", "avgPrice": "50000", "leverage": "2",
+            "marginType": "ISOLATED",
+        }])
+        response = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG",
+            "stopLoss": "49000", "slTriggerBy": "MARK_PRICE",
+        }
+        self.client._request = Mock(return_value=response)
+        result = self.client.set_position_stop_loss(
+            "BTC-SWAP-USDT", "LONG", "49000"
+        )
+        self.assertEqual(result, response)
+        self.client._request.assert_called_once_with(
+            "POST", "/api/v1/futures/position/trading-stop",
+            {
+                "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                "stopLoss": "49000", "slTriggerBy": "MARK_PRICE",
+            },
+            signed=True,
+        )
+
+    def test_set_position_stop_loss_refuses_missing_position(self):
+        self.client.get_futures_positions = Mock(return_value=[])
+        self.client._request = Mock()
+        with self.assertRaises(ToobitAPIError):
+            self.client.set_position_stop_loss("BTC-SWAP-USDT", "LONG", "49000")
+        self.client._request.assert_not_called()
+
+    def test_set_position_stop_loss_rejects_non_mark_trigger(self):
+        with self.assertRaises(ValueError):
+            self.client.set_position_stop_loss(
+                "BTC-SWAP-USDT", "LONG", "49000", trigger_by="CONTRACT_PRICE"
+            )
+
     def test_set_leverage_rejects_non_positive_values(self):
         with self.assertRaises(ValueError):
             self.client.set_leverage("BTC-SWAP-USDT", 0)
