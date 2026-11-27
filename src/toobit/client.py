@@ -490,6 +490,160 @@ class ToobitFuturesClient:
             "funding_paid_usdt": funding_paid,
         }
 
+    def close_position_with_ioc_and_preserve_stop(
+        self, symbol: str, side: str, *, allow_live_close: bool = False,
+        max_attempts: int = 3, timeout_seconds: float = 12.0,
+    ) -> dict[str, Any]:
+        """Close an isolated position using explicit V1 CLOSE-side IOC orders.
+
+        The active Mark Price stop is verified before each close attempt and
+        remains untouched while any position quantity remains. Only after the
+        exchange confirms flat is the now-obsolete stop canceled and verified.
+        """
+        if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_close is not True:
+            raise ToobitAPIError("Live close gate is closed")
+        normalized_side = side.upper() if isinstance(side, str) else ""
+        if not symbol or normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("valid symbol and LONG/SHORT side are required")
+        if not 1 <= max_attempts <= 5 or not 1 <= timeout_seconds <= 60:
+            raise ValueError("invalid close retry/timeout bounds")
+
+        deadline = time.monotonic() + timeout_seconds
+        attempts: list[dict[str, Any]] = []
+        for attempt in range(max_attempts):
+            rows = self.get_futures_positions(symbol=symbol, side=normalized_side)
+            matches = [
+                row for row in rows if row.get("symbol") == symbol
+                and row.get("side") == normalized_side
+                and Decimal(str(row.get("position", "0"))) > 0
+            ]
+            if not matches:
+                # Flat is confirmed: only now may the stale protective stop be removed.
+                algo = self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
+                stops = [
+                    row for row in algo if row.get("symbol") == symbol
+                    and row.get("positionSide") == normalized_side
+                    and row.get("stopOrderType") == "STOP_LOSS"
+                    and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                    and row.get("status") == "ORDER_NEW"
+                ]
+                canceled = []
+                for stop in stops:
+                    if not stop.get("orderId"):
+                        raise ToobitAPIError("Flat position has a stop without orderId; manual cleanup required")
+                    result = self._request(
+                        "DELETE", "/api/v2/futures/algo-order",
+                        {"orderId": stop["orderId"], "category": "USDT"}, signed=True,
+                    )
+                    if not isinstance(result, dict) or not isinstance(result.get("data"), dict):
+                        raise ToobitAPIError("Unexpected algo-stop cancellation response after flat confirmation")
+                    if result["data"].get("status") != "ORDER_CANCELED":
+                        raise ToobitAPIError("Protective stop cancellation was not confirmed")
+                    canceled.append(str(stop["orderId"]))
+                return {"closed": True, "symbol": symbol, "side": normalized_side,
+                        "attempts": attempts, "canceledStops": canceled}
+
+            if len(matches) != 1:
+                raise ToobitAPIError("Ambiguous position rows; refusing emergency close")
+            position = matches[0]
+            if position.get("marginType") != "ISOLATED":
+                raise ToobitAPIError("Emergency IOC close refused: position is not ISOLATED")
+            quantity = Decimal(str(position["position"]))
+            if not quantity.is_finite() or quantity <= 0:
+                raise ToobitAPIError("Invalid live close quantity")
+
+            active = [
+                row for row in self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
+                if row.get("symbol") == symbol
+                and row.get("positionSide") == normalized_side
+                and row.get("stopOrderType") == "STOP_LOSS"
+                and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                and row.get("status") == "ORDER_NEW"
+                and row.get("triggerBy") == "MARK_PRICE"
+            ]
+            if len(active) != 1:
+                raise ToobitAPIError(
+                    "Exactly one active Mark Price stop must remain in place before emergency IOC close"
+                )
+
+            contract = self.get_contract(symbol)
+            minimum, step = contract_quantity_rules(contract)
+            if quantity < minimum or quantity % step != 0:
+                raise ToobitAPIError("Live position quantity violates current LOT_SIZE; cannot safely close")
+            book, rtt = self.get_order_book_snapshot(symbol, limit=100)
+            if rtt > 2000:
+                raise ToobitAPIError("Emergency close order-book request exceeded 2 seconds")
+            close_plan = build_ioc_limit_plan(
+                side=("SHORT" if normalized_side == "LONG" else "LONG"),
+                contracts=quantity,
+                contract_multiplier=contract["contractMultiplier"],
+                bids=book["b"], asks=book["a"],
+                price_tick=next(x["tickSize"] for x in contract["filters"] if x.get("filterType") == "PRICE_FILTER"),
+                max_slippage="0.003", min_depth_multiple="1",
+            )
+            client_id = f"bot-close-{int(time.time() * 1000)}-{attempt}"
+            close_side = "SELL_CLOSE" if normalized_side == "LONG" else "BUY_CLOSE"
+            request_error = None
+            response = None
+            try:
+                response = self._request(
+                    "POST", "/api/v1/futures/order",
+                    {
+                        "symbol": symbol, "side": close_side, "type": "LIMIT",
+                        "price": format(close_plan.limit_price, "f"),
+                        "priceType": "INPUT", "quantity": format(quantity, "f"),
+                        "timeInForce": "IOC", "newClientOrderId": client_id,
+                        "category": "USDT",
+                    }, signed=True,
+                )
+                if not isinstance(response, dict) or not response.get("orderId"):
+                    raise ToobitAPIError("IOC close response did not include orderId")
+            except Exception as exc:
+                request_error = exc
+                # Resolve an ambiguous request by its client ID; never blindly resubmit.
+                try:
+                    queried = self._request(
+                        "GET", "/api/v1/futures/order",
+                        {"clientOrderId": client_id, "category": "USDT"}, signed=True,
+                    )
+                    if not isinstance(queried, dict) or queried.get("clientOrderId") != client_id:
+                        raise ToobitAPIError("Could not reconcile ambiguous IOC close by clientOrderId")
+                    response = queried
+                except Exception as query_error:
+                    raise ToobitAPIError(
+                        f"Ambiguous close submission; do not retry. Protective stop remains active. "
+                        f"submit_error={request_error}; lookup_error={query_error}"
+                    ) from query_error
+
+            attempts.append({
+                "clientOrderId": client_id,
+                "orderId": str(response.get("orderId", "")),
+                "requestedQuantity": quantity,
+                "limitPrice": close_plan.limit_price,
+                "requestError": str(request_error) if request_error else None,
+                "status": response.get("status"),
+            })
+            # IOC is terminal at exchange matching; reconcile remaining live position.
+            time.sleep(0.25)
+            if time.monotonic() >= deadline:
+                break
+
+        remaining_rows = self.get_futures_positions(symbol=symbol, side=normalized_side)
+        remaining = sum((
+            Decimal(str(row.get("position", "0"))) for row in remaining_rows
+            if row.get("symbol") == symbol and row.get("side") == normalized_side
+        ), Decimal("0"))
+        if remaining > 0:
+            raise ToobitAPIError(
+                f"Emergency IOC close incomplete; {remaining} contracts remain. "
+                "Protective Mark Price stop has intentionally been preserved."
+            )
+        # Final recursive-free flat confirmation and stale-stop cleanup.
+        return self.close_position_with_ioc_and_preserve_stop(
+            symbol, normalized_side, allow_live_close=True,
+            max_attempts=1, timeout_seconds=max(1.0, timeout_seconds),
+        )
+
     def flash_close_position(
         self, symbol: str, side: str, *, timeout_seconds: float = 5.0
     ) -> dict[str, Any]:
