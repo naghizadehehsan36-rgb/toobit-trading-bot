@@ -31,7 +31,7 @@ def _check_clock(server_time_ms: int) -> None:
     offset = abs(local_ms - server_time_ms)
     if offset > 1_000:
         raise ToobitAPIError(f"Local clock differs from Toobit by {offset} ms; safe mode")
-    
+
 
 def _json_safe(value: Any) -> Any:
     if isinstance(value, Decimal):
@@ -47,7 +47,6 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
     api = client or ToobitFuturesClient()
     market = ToobitMarketData(api)
 
-    # The server clock must be trustworthy before using any freshness window.
     first_server_time = market.server_time()
     _check_clock(first_server_time)
 
@@ -68,12 +67,10 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
     ticker_by_symbol = {row["s"]: row for row in tickers if row["s"] in contracts}
     funding_by_symbol = {row["symbol"]: row for row in funding_rows}
 
-    # Use a fresh server timestamp after receiving the book ticker snapshot.
+    # Recheck clock after loading global feeds, then reuse its validated offset
+    # for fresh per-symbol timestamps without one extra API call per symbol.
     server_time = market.server_time()
     _check_clock(server_time)
-    # Reuse the validated exchange/local clock offset during this scan. This
-    # avoids one extra time-endpoint request per symbol while preserving a
-    # fresh local timestamp for each per-symbol depth snapshot.
     clock_offset_ms = server_time - int(time.time() * 1000)
 
     universe = []
@@ -82,13 +79,15 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             turnover = _decimal(ticker["qv"], "24h quote volume")
             if turnover >= Decimal("1000000"):
                 universe.append((symbol, turnover))
-        except ValueError:
+        except (ValueError, KeyError, TypeError):
             continue
     universe.sort(key=lambda item: item[1], reverse=True)
 
     candidates: list[dict] = []
     skipped = 0
     failures = 0
+    failure_reasons: Counter[str] = Counter()
+
     for symbol, turnover in universe:
         funding = funding_by_symbol.get(symbol)
         if funding is None:
@@ -100,6 +99,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             period = str(funding["period"])
             if not period:
                 raise ValueError("missing funding period")
+
             rows5 = market.klines(
                 symbol, interval="5m", limit=100,
                 start_time_ms=server_time - 100 * 300_000, end_time_ms=server_time,
@@ -112,12 +112,30 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
                 symbol, interval="1h", limit=100,
                 start_time_ms=server_time - 100 * 3_600_000, end_time_ms=server_time,
             )
-            # Fetch a per-symbol order book only after the slower kline requests.\n            # A single bulk book-ticker snapshot becomes stale while hundreds of\n            # symbols are being analyzed, violating the strict 2-second rule.\n            book = market.depth(symbol, limit=5)\n            if not book["b"] or not book["a"]:\n                raise ValueError("empty order book")\n            book_time = int(book["t"])\n            bid = _decimal(book["b"][0][0], "best bid")\n            ask = _decimal(book["a"][0][0], "best ask")\n            # Timestamp the data after receiving the book so its age is measured\n            # against a fresh exchange clock, not the start of the whole scan.\n            symbol_server_time = market.server_time()\n            _check_clock(symbol_server_time)\n            candles5 = parse_candles(rows5, server_time_ms=symbol_server_time)\n            candles15 = parse_candles(rows15, server_time_ms=symbol_server_time, interval_ms=900_000)\n            candles1h = parse_candles(rows1h, server_time_ms=symbol_server_time, interval_ms=3_600_000)\n            found = analyze_symbol(
+
+            # A bulk book snapshot goes stale during a long multi-symbol scan.
+            # Fetch each symbol's depth after its klines, immediately before use.
+            book = market.depth(symbol, limit=5)
+            if not book["b"] or not book["a"]:
+                raise ValueError("empty order book")
+            book_time = int(book["t"])
+            bid = _decimal(book["b"][0][0], "best bid")
+            ask = _decimal(book["a"][0][0], "best ask")
+            symbol_server_time = int(time.time() * 1000) + clock_offset_ms
+
+            candles5 = parse_candles(rows5, server_time_ms=symbol_server_time)
+            candles15 = parse_candles(
+                rows15, server_time_ms=symbol_server_time, interval_ms=900_000
+            )
+            candles1h = parse_candles(
+                rows1h, server_time_ms=symbol_server_time, interval_ms=3_600_000
+            )
+            found = analyze_symbol(
                 symbol=symbol,
                 candles=candles5,
                 candles_15m=candles15,
                 candles_1h=candles1h,
-                server_time_ms=server_time,
+                server_time_ms=symbol_server_time,
                 volume_24h_usdt=turnover,
                 best_bid=bid,
                 best_ask=ask,
@@ -129,14 +147,18 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
                 candidate["volume_24h_usdt"] = turnover
                 candidate["depth_check_pending"] = True
                 candidates.append(candidate)
-        except (ValueError, ToobitAPIError, KeyError, TypeError):
+        except (ValueError, ToobitAPIError, KeyError, TypeError) as exc:
             failures += 1
-            continue
+            reason = f"{type(exc).__name__}: {str(exc)[:120]}"
+            failure_reasons[reason] += 1
 
-    # Widespread per-symbol failures mean the scan cannot be trusted.
+    # Never weaken this threshold: widespread data failures invalidate a scan.
     if universe and Decimal(failures + skipped) / Decimal(len(universe)) > Decimal("0.20"):
         raise ToobitAPIError(
-            f"More than 20% of eligible contracts lacked valid market data ({failures + skipped}/{len(universe)}); safe mode"
+            f"More than 20% of eligible contracts lacked valid market data "
+            f"({failures + skipped}/{len(universe)}); safe mode. "
+            f"failures={failures}, skipped={skipped}, "
+            f"reasons={dict(failure_reasons.most_common(8))}"
         )
 
     longs = sorted(
@@ -155,6 +177,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
         "analyzed_contracts": len(universe) - skipped - failures,
         "skipped_contracts": skipped,
         "failed_contracts": failures,
+        "failure_reasons": dict(failure_reasons),
         "long_candidates": longs,
         "short_candidates": shorts,
         "best_signal": all_ranked[0] if all_ranked else None,
