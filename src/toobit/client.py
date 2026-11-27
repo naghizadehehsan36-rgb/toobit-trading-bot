@@ -924,13 +924,20 @@ class ToobitFuturesClient:
         try:
             actual_quantity = Decimal(str(position["position"]))
             actual_entry = Decimal(str(position["avgPrice"]))
-            leverage = Decimal(str(position["leverage"]))
+            position_value = Decimal(str(position["positionValue"]))
+            allocated_margin = Decimal(str(position["margin"]))
             if (
                 not actual_quantity.is_finite() or actual_quantity <= 0
                 or not actual_entry.is_finite() or actual_entry <= 0
-                or not leverage.is_finite() or leverage < 1
+                or not position_value.is_finite() or position_value <= 0
+                or not allocated_margin.is_finite() or allocated_margin <= 0
             ):
-                raise ValueError("invalid live position quantity, average price, or leverage")
+                raise ValueError("invalid live position quantity, average price, position value, or margin")
+            # Convert the user's margin-ROI stop to price using actual allocated
+            # isolated margin, which may differ from nominal configured leverage.
+            leverage = position_value / allocated_margin
+            if not leverage.is_finite() or leverage < 1:
+                raise ValueError("invalid effective leverage derived from position value / margin")
             contract = self.get_contract(symbol)
             price_filter = next(
                 row for row in contract["filters"] if row.get("filterType") == "PRICE_FILTER"
