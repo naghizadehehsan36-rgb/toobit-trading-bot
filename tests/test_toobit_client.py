@@ -60,6 +60,11 @@ class ToobitFuturesClientTests(unittest.TestCase):
             "available": "1", "avgPrice": "50000", "leverage": "2",
             "marginType": "ISOLATED",
         }])
+        self.client.get_open_algo_orders = Mock(return_value=[{
+            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "stopOrderType": "STOP_LOSS",
+            "stopType": "FIXED_STOP", "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+            "stopPrice": "49000", "origQty": "1",
+        }])
         response = {
             "symbol": "BTC-SWAP-USDT", "side": "LONG",
             "stopLoss": "49000", "slTriggerBy": "MARK_PRICE",
@@ -68,7 +73,11 @@ class ToobitFuturesClientTests(unittest.TestCase):
         result = self.client.set_position_stop_loss(
             "BTC-SWAP-USDT", "LONG", "49000"
         )
-        self.assertEqual(result, response)
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["exchangeResponse"], response)
+        self.client.get_open_algo_orders.assert_called_once_with(
+            "BTC-SWAP-USDT", stop_category="STOP_PROFIT_LOSS"
+        )
         self.client._request.assert_called_once_with(
             "POST", "/api/v1/futures/position/trading-stop",
             {
