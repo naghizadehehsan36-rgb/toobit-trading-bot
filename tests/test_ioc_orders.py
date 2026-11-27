@@ -35,7 +35,7 @@ class IocLimitPlanTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_ioc_limit_plan(
                 side="LONG", contracts="1", contract_multiplier="1",
-                bids=[["99.9", "20"]], asks=[["100", "5"]],
+                bids=[["100.4", "20"]], asks=[["100.5", "5"]],
                 price_tick="1",
             )
 
@@ -51,7 +51,12 @@ class IocOrderClientTests(unittest.TestCase):
         self.contract = {
             "symbol": "BTC-SWAP-USDT", "status": "TRADING",
             "quoteAsset": "USDT", "inverse": False,
-            "filters": [\n                {"filterType": "PRICE_FILTER", "tickSize": "0.1", "minPrice": "0.1", "maxPrice": "100000"},\n                {"filterType": "LOT_SIZE", "minQty": "0.1", "stepSize": "0.1"},\n            ],\n            "contractMultiplier": "1", "minTradePrecision": "0.1",
+            "filters": [
+                {"filterType": "PRICE_FILTER", "tickSize": "0.1",
+                 "minPrice": "0.1", "maxPrice": "100000"},
+                {"filterType": "LOT_SIZE", "minQty": "0.1", "stepSize": "0.1"},
+            ],
+            "contractMultiplier": "1", "minTradePrecision": "0.1",
         }
 
     def _order(self, status="FILLED", executed="1", average="100.1"):
@@ -62,16 +67,27 @@ class IocOrderClientTests(unittest.TestCase):
             "executedQty": executed, "avgPrice": average, "price": "100.3",
         }
 
+    def _mock_order_lookup(self, **kwargs):
+        return {**self._order(), "clientOrderId": kwargs["client_order_id"]}
+
+    def _mock_partial_order_lookup(self, **kwargs):
+        return {
+            **self._order("CANCELED", "0.4", "100.1"),
+            "clientOrderId": kwargs["client_order_id"],
+        }
+
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
     def test_ioc_order_is_sent_and_fill_is_reconciled(self):
         with patch.object(self.client, "get_contract", return_value=self.contract), \
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
+             patch.object(self.client, "get_open_algo_orders", return_value=[]), \
              patch.object(self.client, "_request_v2_json", return_value={}) as submit, \
-             patch.object(self.client, "get_regular_order", side_effect=lambda **kw: {**self._order(), "clientOrderId": kw["client_order_id"]}):
+             patch.object(self.client, "get_regular_order", side_effect=self._mock_order_lookup):
             result = self.client.place_ioc_limit_order(
                 symbol="BTC-SWAP-USDT", plan=self.plan,
-                quantity_contracts="1", book_timestamp_ms=100000, exchange_server_time_ms=100500,
+                quantity_contracts="1", book_timestamp_ms=100000,
+                exchange_server_time_ms=100500,
                 planned_total_risk_usdt="0.20", allow_live_order=True,
             )
         self.assertEqual(result["executedQuantity"], Decimal("1"))
@@ -85,11 +101,13 @@ class IocOrderClientTests(unittest.TestCase):
         with patch.object(self.client, "get_contract", return_value=self.contract), \
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
+             patch.object(self.client, "get_open_algo_orders", return_value=[]), \
              patch.object(self.client, "_request_v2_json", return_value={}) as submit, \
-             patch.object(self.client, "get_regular_order", side_effect=lambda **kw: {**self._order("CANCELED", "0.4", "100.1"), "clientOrderId": kw["client_order_id"]}):
+             patch.object(self.client, "get_regular_order", side_effect=self._mock_partial_order_lookup):
             result = self.client.place_ioc_limit_order(
                 symbol="BTC-SWAP-USDT", plan=self.plan,
-                quantity_contracts="1", book_age_ms=500,
+                quantity_contracts="1", book_timestamp_ms=100000,
+                exchange_server_time_ms=100500,
                 planned_total_risk_usdt="0.20", allow_live_order=True,
             )
         self.assertTrue(result["partialFill"])
@@ -102,7 +120,8 @@ class IocOrderClientTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 self.client.place_ioc_limit_order(
                     symbol="BTC-SWAP-USDT", plan=self.plan,
-                    quantity_contracts="1", book_age_ms=500,
+                    quantity_contracts="1", book_timestamp_ms=100000,
+                    exchange_server_time_ms=100500,
                     planned_total_risk_usdt="0.20", allow_live_order=True,
                 )
         submit.assert_not_called()
@@ -114,13 +133,13 @@ class IocOrderClientTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 self.client.place_ioc_limit_order(
                     symbol="BTC-SWAP-USDT", plan=self.plan,
-                    quantity_contracts="1", book_timestamp_ms=100000, exchange_server_time_ms=102001,
+                    quantity_contracts="1", book_timestamp_ms=100000,
+                    exchange_server_time_ms=102001,
                     planned_total_risk_usdt="0.20", allow_live_order=True,
                 )
         submit.assert_not_called()
 
     def test_v2_json_signature_uses_query_plus_exact_compact_body(self):
-        captured = {}
         response = Mock()
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
