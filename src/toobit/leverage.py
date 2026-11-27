@@ -62,7 +62,8 @@ def tiers_from_risk_limits(
         if quantity <= 0 or leverage < 1:
             raise ValueError("Invalid Toobit risk-limit quantity or leverage")
         parsed.append((quantity * multiplier * price, leverage))
-    parsed.sort(key=lambda item: item[0])
+    if any(parsed[i][0] <= parsed[i - 1][0] for i in range(1, len(parsed))):
+        raise ValueError("Toobit risk-limit quantities must be strictly increasing")
     tiers: list[LeverageTier] = []
     lower = Decimal("0")
     previous = Decimal("0")
