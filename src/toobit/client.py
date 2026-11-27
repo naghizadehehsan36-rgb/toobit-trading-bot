@@ -18,12 +18,13 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-from decimal import Decimal
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 
 from .leverage import tiers_from_risk_limits
 from .sizing import PositionPlan, calculate_position_plan, contract_quantity_rules
 from .leverage import select_max_leverage
 from .execution_guard import build_ioc_limit_plan
+from .risk import stop_price_from_entry
 
 
 class ToobitAPIError(RuntimeError):
@@ -726,6 +727,11 @@ class ToobitFuturesClient:
         if plan.limit_price < minimum_price or plan.limit_price > maximum_price:
             raise ToobitAPIError("IOC price is outside current exchange PRICE_FILTER bounds")
 
+        # Require isolated margin before any entry request.
+        account = self.get_account_leverage(symbol)
+        if account.get("marginType") != "ISOLATED":
+            raise ToobitAPIError("IOC entry refused: account margin mode is not ISOLATED")
+
         # This bot is single-position and single-entry: no existing positions
         # or open regular orders are allowed anywhere on the account.
         positions = self.get_futures_positions()
@@ -830,6 +836,137 @@ class ToobitFuturesClient:
             "limitPrice": limit_price, "partialFill": executed > 0 and executed < original,
             "submissionError": str(submission_error) if submission_error else None,
             "rawOrder": order,
+        }
+
+    def place_ioc_entry_and_protect(
+        self, *, symbol: str, side: str,
+        quantity_contracts: Decimal | str | int | float,
+        planned_total_risk_usdt: Decimal | str | int | float,
+        allow_live_order: bool = False,
+    ) -> dict[str, Any]:
+        """IOC entry + immediate exchange-side Mark Price stop protection.
+
+        Any non-zero exchange position discovered after the IOC is protected
+        using its actual quantity and average entry price. If stop placement or
+        read-back verification fails, attempt emergency close and verify flat.
+        This is a live mutation and is not called by the READ_ONLY scanner.
+        """
+        if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_order is not True:
+            raise ToobitAPIError("Live entry/protection gate is closed")
+        normalized_side = side.upper() if isinstance(side, str) else ""
+        if normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("side must be LONG or SHORT")
+
+        entry_result: dict[str, Any] | None = None
+        entry_error: Exception | None = None
+        try:
+            entry_result = self.place_ioc_limit_order(
+                symbol=symbol, side=normalized_side,
+                quantity_contracts=quantity_contracts,
+                planned_total_risk_usdt=planned_total_risk_usdt,
+                allow_live_order=True,
+            )
+            if entry_result["executedQuantity"] == 0:
+                return {"opened": False, "protected": False, "entry": entry_result}
+        except Exception as exc:
+            # Reconcile account state after ambiguous submission/read-back errors.
+            # Never retry an entry request with a new client order ID.
+            entry_error = exc
+
+        try:
+            positions = self.get_futures_positions(symbol=symbol, side=normalized_side)
+        except Exception as exc:
+            raise ToobitAPIError(
+                f"CRITICAL: IOC may have filled but position state cannot be read; "
+                f"manual exchange account check required. entry_error={entry_error}; read_error={exc}"
+            ) from exc
+        open_positions = [
+            row for row in positions
+            if row.get("symbol") == symbol and row.get("side") == normalized_side
+            and Decimal(str(row.get("position", "0"))) > 0
+        ]
+        if not open_positions:
+            if entry_error is not None:
+                raise ToobitAPIError(
+                    f"IOC entry outcome could not be confirmed; no position currently visible; "
+                    f"do not retry automatically. error={entry_error}"
+                ) from entry_error
+            return {"opened": False, "protected": False, "entry": entry_result}
+        if len(open_positions) != 1:
+            raise ToobitAPIError(
+                "CRITICAL: multiple matching positions found after IOC; automatic protection is ambiguous"
+            )
+
+        position = open_positions[0]
+        if position.get("marginType") != "ISOLATED":
+            raise ToobitAPIError(
+                "CRITICAL: position is not ISOLATED; automatic stop/close recovery refused"
+            )
+        try:
+            actual_quantity = Decimal(str(position["position"]))
+            actual_entry = Decimal(str(position["avgPrice"]))
+            leverage = Decimal(str(position["leverage"]))
+            if (
+                not actual_quantity.is_finite() or actual_quantity <= 0
+                or not actual_entry.is_finite() or actual_entry <= 0
+                or not leverage.is_finite() or leverage < 1
+            ):
+                raise ValueError("invalid live position quantity, average price, or leverage")
+            contract = self.get_contract(symbol)
+            price_filter = next(
+                row for row in contract["filters"] if row.get("filterType") == "PRICE_FILTER"
+            )
+            tick = Decimal(str(price_filter["tickSize"]))
+            raw_stop = stop_price_from_entry(actual_entry, leverage, normalized_side, "-32")
+            rounding = ROUND_FLOOR if normalized_side == "LONG" else ROUND_CEILING
+            stop_price = (raw_stop / tick).to_integral_value(rounding=rounding) * tick
+            if stop_price <= 0:
+                raise ValueError("rounded stop price is not positive")
+        except (KeyError, StopIteration, ValueError, ArithmeticError) as exc:
+            try:
+                close_result = self.flash_close_position(symbol, normalized_side)
+            except Exception as close_error:
+                raise ToobitAPIError(
+                    f"CRITICAL: could not calculate protective stop and emergency close failed; "
+                    f"manual intervention required. stop_error={exc}; close_error={close_error}"
+                ) from close_error
+            return {
+                "opened": True, "protected": False, "emergencyClosed": True,
+                "close": close_result, "stopError": str(exc),
+            }
+
+        try:
+            protection = self.set_position_stop_loss(
+                symbol, normalized_side, stop_price, trigger_by="MARK_PRICE"
+            )
+            if protection.get("verified") is not True:
+                raise ToobitAPIError("Exchange-side Mark Price stop did not pass read-back verification")
+        except Exception as stop_error:
+            try:
+                close_result = self.flash_close_position(symbol, normalized_side)
+            except Exception as close_error:
+                raise ToobitAPIError(
+                    f"CRITICAL: position may be unprotected; stop verification failed and emergency "
+                    f"close could not be confirmed. stop_error={stop_error}; close_error={close_error}"
+                ) from close_error
+            return {
+                "opened": True, "protected": False, "emergencyClosed": True,
+                "close": close_result, "stopError": str(stop_error),
+            }
+
+        return {
+            "opened": True,
+            "protected": True,
+            "symbol": symbol,
+            "side": normalized_side,
+            "actualQuantity": actual_quantity,
+            "actualEntryPrice": actual_entry,
+            "leverage": leverage,
+            "initialStopPrice": stop_price,
+            "stopTrigger": "MARK_PRICE",
+            "stopVerification": protection,
+            "entry": entry_result,
+            "entryReconciliationError": str(entry_error) if entry_error else None,
         }
 
     def set_max_leverage(self, symbol: str) -> dict[str, Any]:
