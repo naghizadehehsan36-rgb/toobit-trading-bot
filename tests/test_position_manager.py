@@ -26,6 +26,7 @@ class PositionManagerTests(unittest.TestCase):
             "unrealizedPnL": "7", "marginType": "ISOLATED",
         }
         self.client.get_futures_positions.return_value = [self.position]
+        self.client.close_position_with_ioc_and_preserve_stop.return_value = {"closed": True}
         self.client.get_contract.return_value = {
             "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1"}]
         }
@@ -82,6 +83,9 @@ class PositionManagerTests(unittest.TestCase):
         self.assertTrue(result["daily_loss_limit_hit"])
         self.assertFalse(result["new_entries_allowed"])
         self.assertTrue(result["controlled_close_required"])
+        self.client.close_position_with_ioc_and_preserve_stop.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", allow_live_close=True,
+        )
         self.client.flash_close_position.assert_not_called()
 
     def test_multiple_open_positions_fail_closed(self):
