@@ -163,28 +163,39 @@ def calculate_cost_aware_position_plan(
     if total_risk <= 0:
         raise ValueError("risk_budget_usdt must be positive")
 
+    tiers = list(leverage_tiers)
+    common = dict(
+        symbol=symbol,
+        available_margin_usdt=available_margin_usdt,
+        max_margin_fraction=max_margin_fraction,
+        entry_price=entry_price,
+        contract_multiplier=contract_multiplier,
+        quantity_step=quantity_step,
+        minimum_quantity=minimum_quantity,
+        leverage_tiers=tiers,
+        initial_stop_roi_percent=initial_stop_roi_percent,
+    )
+    # If even the full risk budget cannot meet exchange minimum quantity,
+    # no smaller price-loss allocation can work either.
+    calculate_position_plan(risk_budget_usdt=total_risk, **common)
+
     low = Decimal("0")
     high = total_risk
     best: CostAwarePositionPlan | None = None
-    tiers = list(leverage_tiers)
 
-    # Binary search allocates part of the total cap to the stop-price loss;
-    # the remaining amount is reserved for fees, slippage and funding.
+    # Binary search allocates part of the total cap to stop-price loss;
+    # the remainder is reserved for fees, slippage and funding.
     for _ in range(64):
         price_budget = (low + high) / Decimal("2")
         try:
             position = calculate_position_plan(
-                symbol=symbol,
-                risk_budget_usdt=price_budget,
-                available_margin_usdt=available_margin_usdt,
-                max_margin_fraction=max_margin_fraction,
-                entry_price=entry_price,
-                contract_multiplier=contract_multiplier,
-                quantity_step=quantity_step,
-                minimum_quantity=minimum_quantity,
-                leverage_tiers=tiers,
-                initial_stop_roi_percent=initial_stop_roi_percent,
+                risk_budget_usdt=price_budget, **common
             )
+        except ValueError:
+            # Too little price-loss allocation to reach exchange minimum size.
+            low = price_budget
+            continue
+        try:
             costs = calculate_cost_budget(
                 risk_budget_usdt=total_risk,
                 position_notional_usdt=position.notional_usdt,
@@ -196,13 +207,14 @@ def calculate_cost_aware_position_plan(
                 funding_periods_reserved=funding_periods_reserved,
                 initial_stop_roi_percent=initial_stop_roi_percent,
             )
-            all_in = position.planned_stop_loss_usdt + costs.total_reserved_costs_usdt
-            if all_in <= total_risk:
-                best = CostAwarePositionPlan(position, costs, all_in)
-                low = price_budget
-            else:
-                high = price_budget
         except ValueError:
+            high = price_budget
+            continue
+        all_in = position.planned_stop_loss_usdt + costs.total_reserved_costs_usdt
+        if all_in <= total_risk:
+            best = CostAwarePositionPlan(position, costs, all_in)
+            low = price_budget
+        else:
             high = price_budget
         if high - low <= max(Decimal("1e-18"), total_risk * Decimal("1e-12")):
             break
