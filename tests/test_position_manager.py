@@ -22,7 +22,7 @@ class PositionManagerTests(unittest.TestCase):
         }
         self.position = {
             "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
-            "avgPrice": "100", "leverage": "10", "margin": "10",
+            "avgPrice": "100", "leverage": "10", "positionValue": "100", "margin": "10",
             "unrealizedPnL": "7", "marginType": "ISOLATED",
         }
         self.client.get_futures_positions.return_value = [self.position]
