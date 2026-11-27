@@ -1,0 +1,45 @@
+name: Toobit API connection check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  connection-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify Toobit public and authenticated read access
+        env:
+          TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
+          TOOBIT_API_SECRET: ${{ secrets.TOOBIT_API_SECRET }}
+          PYTHONPATH: src
+        run: |
+          python - <<'PY'
+          import os
+          from toobit.client import ToobitFuturesClient
+
+          if not os.environ.get("TOOBIT_API_KEY") or not os.environ.get("TOOBIT_API_SECRET"):
+              raise SystemExit("GitHub Actions secrets are missing or empty.")
+
+          client = ToobitFuturesClient()
+          exchange = client.get_exchange_info()
+          contracts = exchange.get("contracts", [])
+          balances = client.get_futures_balance()
+
+          print("Public Toobit market-data connection: OK")
+          print(f"Contract metadata received: {len(contracts)} contracts")
+          print("Signed Futures account read: OK")
+          print(f"Balance asset rows received: {len(balances)}")
+          print("No orders were created and no leverage or account settings were changed.")
+          PY
