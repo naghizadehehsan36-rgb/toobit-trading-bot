@@ -100,15 +100,26 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             period = str(funding["period"])
             if not period:
                 raise ValueError("missing funding period")
-            start_time = server_time - 700 * 300_000
-            rows = market.klines(
-                symbol, interval="5m", limit=700,
-                start_time_ms=start_time, end_time_ms=server_time,
+            rows5 = market.klines(
+                symbol, interval="5m", limit=100,
+                start_time_ms=server_time - 100 * 300_000, end_time_ms=server_time,
             )
-            candles = parse_candles(rows, server_time_ms=server_time)
+            rows15 = market.klines(
+                symbol, interval="15m", limit=100,
+                start_time_ms=server_time - 100 * 900_000, end_time_ms=server_time,
+            )
+            rows1h = market.klines(
+                symbol, interval="1h", limit=100,
+                start_time_ms=server_time - 100 * 3_600_000, end_time_ms=server_time,
+            )
+            candles5 = parse_candles(rows5, server_time_ms=server_time)
+            candles15 = parse_candles(rows15, server_time_ms=server_time, interval_ms=900_000)
+            candles1h = parse_candles(rows1h, server_time_ms=server_time, interval_ms=3_600_000)
             found = analyze_symbol(
                 symbol=symbol,
-                candles=candles,
+                candles=candles5,
+                candles_15m=candles15,
+                candles_1h=candles1h,
                 server_time_ms=server_time,
                 volume_24h_usdt=turnover,
                 best_bid=bid,
