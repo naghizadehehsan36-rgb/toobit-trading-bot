@@ -36,10 +36,14 @@ jobs:
           exchange = client.get_exchange_info()
           contracts = exchange.get("contracts", [])
           balances = client.get_futures_balance()
+          positions = client.get_futures_positions()
 
           print("Public Toobit market-data connection: OK")
           print(f"Contract metadata received: {len(contracts)} contracts")
           print("Signed Futures account read: OK")
           print(f"Balance asset rows received: {len(balances)}")
+          print("Signed Futures position read: OK")
+          print(f"Position rows received: {len(positions)}")
+          print("No balances, position sizes, or account values were printed.")
           print("No orders were created and no leverage or account settings were changed.")
           PY
