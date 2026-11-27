@@ -2,8 +2,7 @@
 
 ## Current operational mode
 
-The market scanner remains **READ_ONLY**. It must not submit entry orders.
-No live entry-order endpoint or automatic execution loop is enabled.
+The market scanner remains **READ_ONLY**. It must not submit entry orders. A guarded IOC submission primitive exists in the API client, but no automatic execution loop calls it.
 
 ## Implemented safety building blocks
 
@@ -13,7 +12,7 @@ No live entry-order endpoint or automatic execution loop is enabled.
 - Preflight rejection when simulated VWAP or worst consumed level exceeds 0.30% slippage.
 - Tick-aware marketable LIMIT price-cap construction: LONG rounds down from best Ask × 1.003; SHORT rounds up from best Bid × 0.997.
 - Signed Toobit Futures V2 JSON order request using query-string + exact compact JSON-body HMAC.
-- IOC-only order submission primitive with account-wide position/order preflight, current PRICE_FILTER/LOT_SIZE checks, exchange-timestamp book freshness, client-order-ID reconciliation, no blind retry on ambiguous network outcomes, IOC remainder cancellation/reconciliation, and final fill/average-price validation.
+- IOC-only order submission primitive with account-wide position/order preflight, current PRICE_FILTER/LOT_SIZE checks, measured live order-book REST round-trip latency <= 2 seconds, client-order-ID reconciliation, no blind retry on ambiguous network outcomes, IOC remainder cancellation/reconciliation, and final fill/average-price validation.
 - Cost-budget calculation for entry/exit fees, both slippage legs, and an explicit funding-period reserve.
 - Cost-aware position sizing constrained by the total planned loss budget.
 - UTC daily PnL accounting primitives and a Toobit snapshot reader for realized PnL, fees, funding flows, and open unrealized PnL.
@@ -23,7 +22,7 @@ No live entry-order endpoint or automatic execution loop is enabled.
 
 ## Mandatory blockers before enabling live entries
 
-1. **IOC price-cap primitive is implemented, but is not yet connected to a production execution manager.** Toobit V2 supports LIMIT + IOC. The submitted limit price caps the worst executable price at 0.30% from the fresh best quote; this is a submitted price ceiling/floor, not a guarantee of fill or loss. The order book must be refreshed immediately before submission.
+1. **IOC price-cap primitive is implemented, but is not yet connected to a production execution manager.** Toobit V2 supports LIMIT + IOC. The submitted limit price caps the worst executable price at 0.30% from the best quote from a just-fetched order-book response; this is a submitted price ceiling/floor, not a guarantee of fill or loss. The client itself fetches the order book immediately before submission and rejects a REST round-trip above 2 seconds. The response's `t` field is matching time, not a guaranteed snapshot timestamp; REST latency is therefore a freshness proxy, not proof of exchange snapshot age.
 2. **Funding is not bounded for an indefinitely held position.** Cost-aware sizing reserves an explicit number of funding periods at the current rate. Future rates can change; a 0.25 USDT loss cap cannot be guaranteed for an unbounded holding period.
 3. **Risk-tier quantity units and resulting notional boundaries must be validated against current live exchange responses before relying on leverage sizing.** Documentation lists tier quantity but does not explicitly define its unit in the risk-limit table.
 4. **Partial-fill lifecycle is only partly implemented.** The IOC primitive reconciles executed quantity and average price and cancels/reconciles any non-terminal remainder. It is not yet integrated with the position manager that must immediately place and verify a Mark Price stop for the actual filled quantity, including partial fills and ambiguous API timeouts.
