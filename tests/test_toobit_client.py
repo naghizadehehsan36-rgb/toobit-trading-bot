@@ -34,6 +34,12 @@ class ToobitFuturesClientTests(unittest.TestCase):
         self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 100)
         self.assertEqual(result["configuredLeverage"], 100)
 
+    def test_get_futures_balance_uses_signed_read_endpoint(self):
+        self.client._request = Mock(return_value=[{"coin": "USDT", "availableBalance": "0"}])
+        result = self.client.get_futures_balance()
+        self.client._request.assert_called_once_with("GET", "/api/v1/futures/balance", signed=True)
+        self.assertEqual(result[0]["coin"], "USDT")
+
     def test_set_leverage_rejects_non_positive_values(self):
         with self.assertRaises(ValueError):
             self.client.set_leverage("BTC-SWAP-USDT", 0)
