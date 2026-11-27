@@ -5,7 +5,7 @@ A Python bot foundation for Toobit USDT-M perpetual futures.
 ## Read-only market monitoring
 
 - `src/toobit/market_data.py` wraps documented public Futures market endpoints: server time, 24h contract tickers, book tickers, historical klines, depth, funding rates and open interest.
-- Historical klines require explicit `startTime` and `endTime`; the scanner requests a 700-bar five-minute window so it can construct complete 15m and 1h candles.
+- Historical klines require explicit `startTime` and `endTime`; the scanner requests native completed 5m, 15m and 1h candles (100 bars per interval) so the EMA50 calculation has a longer 1h history.
 - `src/toobit/market_analysis.py` validates completed candles, builds 15m/1h bars, calculates ATR(14), EMA20/EMA50, checks 12-candle breakouts, 24h turnover, volume expansion, spread, funding extremes, and the approved ATR entry-distance / oversized-candle rules.
 - `src/toobit/scoring.py` implements direction-specific 0–100 component scores using Decimal arithmetic: 30% five-minute movement, 30% fifteen-minute movement, 25% volume expansion, and 15% one-hour trend. Movement scores interpolate from the required threshold to 3× that threshold; volume from 2× to 6× prior-20-candle mean; trend from 0.5% to 2%. Minimum total score is 75.
 - `src/toobit/scan.py` produces a read-only watchlist, at most 10 Long and 10 Short candidates, and the strongest candidate. It has no order-placement calls.
