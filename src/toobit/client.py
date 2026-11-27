@@ -204,9 +204,9 @@ class ToobitFuturesClient:
     ) -> dict[str, Any]:
         """Set an exchange-side stop for an existing position.
 
-        This method changes a live position's protection. It deliberately
-        does not open/close positions. Callers must independently verify the
-        returned stop and the resulting open TP/SL order on the exchange.
+        This is a live account mutation; it never opens or closes positions.
+        It requires an isolated position, a correctly sided Mark Price trigger,
+        and verifies the effective full-position TP/SL order by read-back.
         """
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
@@ -238,6 +238,11 @@ class ToobitFuturesClient:
         if position.get("marginType") != "ISOLATED":
             raise ToobitAPIError("Refusing stop workflow: the position is not in ISOLATED margin mode")
         position_quantity = Decimal(str(position["position"]))
+        current_mark = self.get_mark_price(symbol)
+        if (normalized_side == "LONG" and price >= current_mark) or (
+            normalized_side == "SHORT" and price <= current_mark
+        ):
+            raise ValueError("Stop price is on the wrong side of current Mark Price; refusing immediate-trigger risk")
 
         result = self._request(
             "POST",
