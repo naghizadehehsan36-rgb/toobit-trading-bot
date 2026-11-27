@@ -53,4 +53,4 @@ Tests have been added for the stop-policy calculations but must be run in a suit
 
 ## Live trading status
 
-Order placement and stop-order management are not implemented in this integration. Do not treat leverage configuration or stop-price calculations as readiness for live trading. Position sizing, isolated-margin configuration, Mark Price stop placement, liquidation-distance checks, persistent position state, and execution safeguards are still required.
+Live entry-order placement and the automated five-minute strategy runner are not implemented. The client contains an explicit Mark Price stop-update method, but it has not been exercised against a live position and is not automatically called. Position sizing, hard max-loss limits, isolated-margin enforcement, liquidation-distance checks, persistent peak-ROI state, stop-order read-back verification, and execution safeguards are still required before live trading.
