@@ -1,4 +1,4 @@
-"""Find the latest non-expired OI history artifact from this repository."""
+"""Find the latest non-expired bot-state artifact from this repository."""
 from __future__ import annotations
 
 import json
@@ -29,13 +29,13 @@ def main() -> int:
         with urllib.request.urlopen(request, timeout=15) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        print(f"Could not list prior OI artifacts; starting warm-up: {exc}")
+        print(f"Could not list prior bot-state artifacts; starting warm-up: {exc}")
         return 0
 
     current_run = os.environ.get("GITHUB_RUN_ID")
     artifacts = [
         item for item in payload.get("artifacts", [])
-        if item.get("name") == "oi-history"
+        if item.get("name") == "bot-state"
         and not item.get("expired", True)
         and str((item.get("workflow_run") or {}).get("id", "")) != current_run
     ]
@@ -46,7 +46,7 @@ def main() -> int:
 
     with open(output, "a", encoding="utf-8") as handle:
         handle.write(f"run_id={previous_run}\n")
-    print("Previous OI artifact found." if previous_run else "No prior OI artifact; starting warm-up.")
+    print("Previous bot-state artifact found." if previous_run else "No prior bot-state artifact; starting warm-up.")
     return 0
 
 
