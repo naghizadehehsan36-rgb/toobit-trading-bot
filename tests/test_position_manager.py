@@ -76,13 +76,18 @@ class PositionManagerTests(unittest.TestCase):
             "funding_paid_usdt": Decimal("0"),
         }
         self.position["unrealizedPnL"] = "0"
+        self.client.get_futures_positions.side_effect = [[self.position], []]
+        self.client.close_position_with_ioc_and_preserve_stop.return_value = {
+            "closed": True, "canceledStops": ["sl-1"],
+        }
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
         )
         self.assertTrue(result["daily_loss_limit_hit"])
         self.assertFalse(result["new_entries_allowed"])
-        self.assertTrue(result["controlled_close_required"])
+        self.assertFalse(result["position_open"])
+        self.assertTrue(result["emergency_close"]["closed"])
         self.client.close_position_with_ioc_and_preserve_stop.assert_called_once_with(
             "BTC-SWAP-USDT", "LONG", allow_live_close=True,
         )
