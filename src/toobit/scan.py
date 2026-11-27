@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from decimal import Decimal
 from typing import Any
 
@@ -60,13 +61,11 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
         and isinstance(row.get("symbol"), str)
     }
     tickers = market.contract_tickers_24h()
-    book_tickers = market.contract_book_tickers()
     funding_rows = market.funding_rates()
-    if contracts and (not tickers or not book_tickers or not funding_rows):
+    if contracts and (not tickers or not funding_rows):
         raise ToobitAPIError("One or more required market-data feeds returned no rows; safe mode")
 
     ticker_by_symbol = {row["s"]: row for row in tickers if row["s"] in contracts}
-    book_by_symbol = {row["s"]: row for row in book_tickers if row["s"] in contracts}
     funding_by_symbol = {row["symbol"]: row for row in funding_rows}
 
     # Use a fresh server timestamp after receiving the book ticker snapshot.
@@ -87,15 +86,12 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
     skipped = 0
     failures = 0
     for symbol, turnover in universe:
-        book = book_by_symbol.get(symbol)
         funding = funding_by_symbol.get(symbol)
-        if book is None or funding is None:
+        if funding is None:
             skipped += 1
+            failure_reasons["missing_funding_row"] += 1
             continue
         try:
-            book_time = int(book["t"])
-            bid = _decimal(book["b"], "best bid")
-            ask = _decimal(book["a"], "best ask")
             rate = _decimal(funding["rate"], "funding rate")
             period = str(funding["period"])
             if not period:
@@ -112,10 +108,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
                 symbol, interval="1h", limit=100,
                 start_time_ms=server_time - 100 * 3_600_000, end_time_ms=server_time,
             )
-            candles5 = parse_candles(rows5, server_time_ms=server_time)
-            candles15 = parse_candles(rows15, server_time_ms=server_time, interval_ms=900_000)
-            candles1h = parse_candles(rows1h, server_time_ms=server_time, interval_ms=3_600_000)
-            found = analyze_symbol(
+            # Fetch a per-symbol order book only after the slower kline requests.\n            # A single bulk book-ticker snapshot becomes stale while hundreds of\n            # symbols are being analyzed, violating the strict 2-second rule.\n            book = market.depth(symbol, limit=5)\n            if not book["b"] or not book["a"]:\n                raise ValueError("empty order book")\n            book_time = int(book["t"])\n            bid = _decimal(book["b"][0][0], "best bid")\n            ask = _decimal(book["a"][0][0], "best ask")\n            # Timestamp the data after receiving the book so its age is measured\n            # against a fresh exchange clock, not the start of the whole scan.\n            symbol_server_time = market.server_time()\n            _check_clock(symbol_server_time)\n            candles5 = parse_candles(rows5, server_time_ms=symbol_server_time)\n            candles15 = parse_candles(rows15, server_time_ms=symbol_server_time, interval_ms=900_000)\n            candles1h = parse_candles(rows1h, server_time_ms=symbol_server_time, interval_ms=3_600_000)\n            found = analyze_symbol(
                 symbol=symbol,
                 candles=candles5,
                 candles_15m=candles15,
