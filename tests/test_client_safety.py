@@ -22,6 +22,30 @@ class ClientSafetyTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 self.client.get_commission_rates("BTC-SWAP-USDT")
 
+    def test_daily_risk_snapshot_includes_pnl_fees_funding_and_open_unrealized(self):
+        timestamp = 1_800_000_000_000
+        flows = [
+            {"created": str(timestamp), "coin": "USDT", "flowType": "PNL", "change": "0.2"},
+            {"created": str(timestamp), "coin": "USDT", "flowType": "FEE", "change": "-0.01"},
+            {"created": str(timestamp), "coin": "USDT", "flowType": "FUNDING_SETTLEMENT", "change": "-0.02"},
+        ]
+        positions = [{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
+            "unrealizedPnL": "-0.3",
+        }]
+        with patch.object(self.client, "get_balance_flows", return_value=flows), \
+             patch.object(self.client, "get_futures_positions", return_value=positions):
+            snapshot = self.client.get_daily_risk_snapshot(timestamp_ms=timestamp)
+        self.assertEqual(str(snapshot["realized_pnl_usdt"]), "0.2")
+        self.assertEqual(str(snapshot["unrealized_pnl_usdt"]), "-0.3")
+        self.assertEqual(str(snapshot["fees_usdt"]), "0.01")
+        self.assertEqual(str(snapshot["funding_paid_usdt"]), "0.02")
+
+    def test_daily_risk_snapshot_refuses_unpaginated_partial_data(self):
+        with patch.object(self.client, "get_balance_flows", return_value=[{}] * 1000):
+            with self.assertRaises(Exception):
+                self.client.get_daily_risk_snapshot(timestamp_ms=1_800_000_000_000)
+
     def test_emergency_close_requires_isolated_position_and_verifies_flat(self):
         position = {
             "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
