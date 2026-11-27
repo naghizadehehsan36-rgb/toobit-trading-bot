@@ -16,6 +16,9 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from decimal import Decimal
+
+from .leverage import tiers_from_risk_limits
 
 
 class ToobitAPIError(RuntimeError):
@@ -113,6 +116,36 @@ class ToobitFuturesClient:
                 raise ToobitAPIError("Unexpected position side in futures positions response")
         return data
 
+    def get_leverage_tiers(self, symbol: str, mark_price: str | int | float):
+        """Return current quote-notional leverage tiers for a linear contract."""
+        contract = self.get_contract(symbol)
+        multiplier = contract.get("contractMultiplier")
+        if multiplier is None:
+            raise ToobitAPIError(f"contractMultiplier missing for {symbol}; refusing leverage sizing")
+        raw_tiers = self.get_risk_limits(symbol)
+        try:
+            return tiers_from_risk_limits(raw_tiers, multiplier, mark_price)
+        except ValueError as exc:
+            raise ToobitAPIError(f"Cannot normalize risk tiers for {symbol}: {exc}") from exc
+
+    def get_open_algo_orders(
+        self, symbol: str | None = None, *, stop_category: str = "STOP_PROFIT_LOSS"
+    ) -> list[dict[str, Any]]:
+        """Read effective, untriggered Futures plan/TP-SL orders."""
+        if stop_category not in {"STOP", "STOP_PROFIT_LOSS"}:
+            raise ValueError("stop_category must be STOP or STOP_PROFIT_LOSS")
+        params: dict[str, Any] = {"stopCategory": stop_category}
+        if symbol is not None:
+            if not symbol.strip():
+                raise ValueError("symbol cannot be blank")
+            params["symbol"] = symbol
+        data = self._request("GET", "/api/v2/futures/open-algo-orders", params, signed=True)
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise ToobitAPIError("Unexpected open-algo-orders response: data list missing")
+        if any(not isinstance(row, dict) for row in data["data"]):
+            raise ToobitAPIError("Malformed open algo-order row")
+        return data["data"]
+
     def set_position_stop_loss(
         self,
         symbol: str,
@@ -153,6 +186,10 @@ class ToobitFuturesClient:
             raise ToobitAPIError(
                 f"Expected exactly one open {normalized_side} position for {symbol}; refusing to set stop"
             )
+        position = matching[0]
+        if position.get("marginType") != "ISOLATED":
+            raise ToobitAPIError("Refusing stop workflow: the position is not in ISOLATED margin mode")
+        position_quantity = Decimal(str(position["position"]))
 
         result = self._request(
             "POST",
@@ -170,10 +207,36 @@ class ToobitFuturesClient:
         if result.get("symbol") != symbol or result.get("side") != normalized_side:
             raise ToobitAPIError("Toobit response does not match the requested position")
         if str(result.get("stopLoss", "")) != str(stop_price):
-            raise ToobitAPIError("Toobit did not confirm the requested stop-loss price")
+            raise ToobitAPIError("Toobit response does not confirm the requested stop-loss price")
         if result.get("slTriggerBy") != "MARK_PRICE":
-            raise ToobitAPIError("Toobit did not confirm MARK_PRICE stop triggering")
-        return result
+            raise ToobitAPIError("Toobit response does not confirm MARK_PRICE stop triggering")
+
+        # A successful POST is not proof that the stop is active. Read the
+        # exchange's effective TP/SL orders and reconcile status and coverage.
+        open_orders = self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
+        verified = []
+        for order in open_orders:
+            if (
+                order.get("symbol") == symbol
+                and order.get("positionSide") == normalized_side
+                and order.get("stopOrderType") == "STOP_LOSS"
+                and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                and order.get("status") == "ORDER_NEW"
+                and order.get("triggerBy") == "MARK_PRICE"
+                and Decimal(str(order.get("stopPrice", "0"))) == price
+            ):
+                try:
+                    configured_qty = Decimal(str(order.get("origQty", "0")))
+                except Exception:
+                    continue
+                if configured_qty == 0 or configured_qty >= position_quantity:
+                    verified.append(order)
+        if len(verified) != 1:
+            raise ToobitAPIError(
+                "Stop POST returned, but exactly one active Mark Price stop covering the full position "
+                "could not be verified in open TP/SL orders"
+            )
+        return {"exchangeResponse": result, "verifiedOrder": verified[0], "verified": True}
 
     def get_risk_limits(self, symbol: str) -> list[dict[str, Any]]:
         self.get_contract(symbol)
