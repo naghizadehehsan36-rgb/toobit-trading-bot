@@ -132,11 +132,34 @@ def manage_position_once(
         mark = client.get_mark_price(symbol)
         if (side == "LONG" and stop_price >= mark) or (side == "SHORT" and stop_price <= mark):
             raise PositionManagementError("New trailing stop is not safely beyond current Mark Price")
-        protection = client.set_position_stop_loss(
-            symbol, side, stop_price, trigger_by="MARK_PRICE"
+
+        active_stops = [
+            order for order in client.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
+            if order.get("symbol") == symbol
+            and order.get("positionSide") == side
+            and order.get("stopOrderType") == "STOP_LOSS"
+            and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+            and order.get("status") == "ORDER_NEW"
+            and order.get("triggerBy") == "MARK_PRICE"
+        ]
+        if len(active_stops) != 1:
+            raise PositionManagementError(
+                "Exactly one active Mark Price protective stop is required before trailing amendments"
+            )
+        try:
+            existing_stop = Decimal(str(active_stops[0]["stopPrice"]))
+        except Exception as exc:
+            raise PositionManagementError("Existing protective stop price is malformed") from exc
+        # Never replace a more protective manually/exchange-adjusted stop with a looser one.
+        tighter_or_equal = (
+            stop_price >= existing_stop if side == "LONG" else stop_price <= existing_stop
         )
-        if protection.get("verified") is not True:
-            raise PositionManagementError("Updated Mark Price stop failed exchange read-back verification")
+        if tighter_or_equal and stop_price != existing_stop:
+            protection = client.set_position_stop_loss(
+                symbol, side, stop_price, trigger_by="MARK_PRICE"
+            )
+            if protection.get("verified") is not True:
+                raise PositionManagementError("Updated Mark Price stop failed exchange read-back verification")
         updated["quantity_contracts"] = format(quantity, "f")
         updated["entry_price"] = format(entry, "f")
         save_position_state(state_path, updated)
