@@ -137,9 +137,9 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             continue
 
     # Widespread per-symbol failures mean the scan cannot be trusted.
-    if universe and Decimal(failures) / Decimal(len(universe)) > Decimal("0.20"):
+    if universe and Decimal(failures + skipped) / Decimal(len(universe)) > Decimal("0.20"):
         raise ToobitAPIError(
-            f"More than 20% of eligible contracts failed validation ({failures}/{len(universe)}); safe mode"
+            f"More than 20% of eligible contracts lacked valid market data ({failures + skipped}/{len(universe)}); safe mode"
         )
 
     longs = sorted(
