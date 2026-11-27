@@ -164,6 +164,39 @@ def manage_position_once(
         updated["entry_price"] = format(entry, "f")
         save_position_state(state_path, updated)
 
+    emergency_close = None
+    if limit_hit:
+        emergency_close = client.close_position_with_ioc_and_preserve_stop(
+            symbol, side, allow_live_close=True,
+        )
+        if emergency_close.get("closed") is not True:
+            raise PositionManagementError(
+                "Daily loss threshold reached but emergency close was not confirmed; keep protective stop active"
+            )
+        remaining = [
+            row for row in client.get_futures_positions(symbol=symbol, side=side)
+            if row.get("symbol") == symbol and row.get("side") == side
+            and Decimal(str(row.get("position", "0"))) > 0
+        ]
+        if remaining:
+            raise PositionManagementError(
+                "Emergency close reported success but exchange still shows an open position"
+            )
+        save_position_state(state_path, None)
+        refreshed = client.get_daily_risk_snapshot(timestamp_ms=int(time.time() * 1000))
+        daily = update_daily_snapshot(daily, **refreshed)
+        save_daily_state(daily_path, daily)
+        return {
+            "position_open": False,
+            "symbol": symbol,
+            "side": side,
+            "daily_net_pnl_usdt": daily_net_pnl(daily),
+            "daily_loss_limit_hit": True,
+            "new_entries_allowed": False,
+            "emergency_close": emergency_close,
+            "protective_stop_canceled_after_flat": True,
+        }
+
     return {
         "position_open": True,
         "symbol": symbol,
