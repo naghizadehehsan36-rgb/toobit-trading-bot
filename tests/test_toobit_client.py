@@ -3,6 +3,8 @@ from decimal import Decimal
 from unittest.mock import Mock
 
 from toobit.client import ToobitAPIError, ToobitFuturesClient
+from toobit.leverage import LeverageTier
+from toobit.sizing import PositionPlan
 
 
 class ToobitFuturesClientTests(unittest.TestCase):
@@ -124,6 +126,41 @@ class ToobitFuturesClientTests(unittest.TestCase):
             self.client.set_position_stop_loss(
                 "BTC-SWAP-USDT", "LONG", "49000", trigger_by="CONTRACT_PRICE"
             )
+
+    def test_configure_leverage_for_plan_checks_tier_and_reads_back_isolated(self):
+        plan = PositionPlan(
+            leverage=5, quantity_contracts=Decimal("1"), notional_usdt=Decimal("100"),
+            margin_usdt=Decimal("20"), planned_stop_loss_usdt=Decimal("6.4"),
+            stop_roi_percent=Decimal("-32"),
+        )
+        self.client.get_futures_positions = Mock(return_value=[])
+        self.client.get_account_leverage = Mock(side_effect=[
+            {"symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "ISOLATED"},
+            {"symbolId": "BTC-SWAP-USDT", "leverage": "5", "marginType": "ISOLATED"},
+        ])
+        self.client.get_mark_price = Mock(return_value=Decimal("50000"))
+        self.client.get_leverage_tiers = Mock(return_value=[
+            LeverageTier(Decimal("0"), None, 10)
+        ])
+        self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 5})
+        result = self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
+        self.assertEqual(result["tierMaximum"], 10)
+        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 5)
+
+    def test_configure_leverage_refuses_cross_margin(self):
+        plan = PositionPlan(
+            leverage=5, quantity_contracts=Decimal("1"), notional_usdt=Decimal("100"),
+            margin_usdt=Decimal("20"), planned_stop_loss_usdt=Decimal("6.4"),
+            stop_roi_percent=Decimal("-32"),
+        )
+        self.client.get_futures_positions = Mock(return_value=[])
+        self.client.get_account_leverage = Mock(return_value={
+            "symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "CROSS"
+        })
+        self.client.set_leverage = Mock()
+        with self.assertRaises(ToobitAPIError):
+            self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
+        self.client.set_leverage.assert_not_called()
 
     def test_set_leverage_rejects_non_positive_values(self):
         with self.assertRaises(ValueError):
