@@ -62,6 +62,8 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
     tickers = market.contract_tickers_24h()
     book_tickers = market.contract_book_tickers()
     funding_rows = market.funding_rates()
+    if contracts and (not tickers or not book_tickers or not funding_rows):
+        raise ToobitAPIError("One or more required market-data feeds returned no rows; safe mode")
 
     ticker_by_symbol = {row["s"]: row for row in tickers if row["s"] in contracts}
     book_by_symbol = {row["s"]: row for row in book_tickers if row["s"] in contracts}
