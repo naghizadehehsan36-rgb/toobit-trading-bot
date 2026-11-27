@@ -6,6 +6,7 @@ from decimal import Decimal, ROUND_DOWN
 from typing import Iterable, Mapping, Any
 
 from .leverage import LeverageTier, select_max_leverage
+from .execution_guard import CostBudget, calculate_cost_budget
 
 
 def dec(value: Decimal | str | int | float, name: str) -> Decimal:
@@ -123,3 +124,89 @@ def contract_quantity_rules(
     if larger % smaller != 0:
         raise ValueError("Contract precision and LOT_SIZE step are incompatible")
     return minimum_contracts, larger
+
+
+
+@dataclass(frozen=True, slots=True)
+class CostAwarePositionPlan:
+    """Position plan whose price stop and explicit cost reserves fit one risk cap."""
+    position: PositionPlan
+    costs: CostBudget
+    total_planned_risk_usdt: Decimal
+
+
+def calculate_cost_aware_position_plan(
+    *,
+    symbol: str,
+    risk_budget_usdt: Decimal | str | int | float,
+    available_margin_usdt: Decimal | str | int | float,
+    max_margin_fraction: Decimal | str | int | float,
+    entry_price: Decimal | str | int | float,
+    contract_multiplier: Decimal | str | int | float,
+    quantity_step: Decimal | str | int | float,
+    minimum_quantity: Decimal | str | int | float,
+    leverage_tiers: Iterable[LeverageTier],
+    entry_fee_rate: Decimal | str | int | float,
+    exit_fee_rate: Decimal | str | int | float,
+    slippage_rate_per_leg: Decimal | str | int | float,
+    funding_rate_per_period: Decimal | str | int | float,
+    funding_periods_reserved: int,
+    initial_stop_roi_percent: Decimal | str | int | float = -32,
+) -> CostAwarePositionPlan:
+    """Find the largest step-valid position within the all-in planned loss cap.
+
+    The caller must supply actual account fee rates and an explicit funding
+    reserve horizon. This does not guarantee future funding for an unlimited
+    holding period; it only reserves the configured number of periods.
+    """
+    total_risk = dec(risk_budget_usdt, "risk_budget_usdt")
+    if total_risk <= 0:
+        raise ValueError("risk_budget_usdt must be positive")
+
+    low = Decimal("0")
+    high = total_risk
+    best: CostAwarePositionPlan | None = None
+    tiers = list(leverage_tiers)
+
+    # Binary search allocates part of the total cap to the stop-price loss;
+    # the remaining amount is reserved for fees, slippage and funding.
+    for _ in range(64):
+        price_budget = (low + high) / Decimal("2")
+        try:
+            position = calculate_position_plan(
+                symbol=symbol,
+                risk_budget_usdt=price_budget,
+                available_margin_usdt=available_margin_usdt,
+                max_margin_fraction=max_margin_fraction,
+                entry_price=entry_price,
+                contract_multiplier=contract_multiplier,
+                quantity_step=quantity_step,
+                minimum_quantity=minimum_quantity,
+                leverage_tiers=tiers,
+                initial_stop_roi_percent=initial_stop_roi_percent,
+            )
+            costs = calculate_cost_budget(
+                risk_budget_usdt=total_risk,
+                position_notional_usdt=position.notional_usdt,
+                leverage=position.leverage,
+                entry_fee_rate=entry_fee_rate,
+                exit_fee_rate=exit_fee_rate,
+                slippage_rate_per_leg=slippage_rate_per_leg,
+                funding_rate_per_period=funding_rate_per_period,
+                funding_periods_reserved=funding_periods_reserved,
+                initial_stop_roi_percent=initial_stop_roi_percent,
+            )
+            all_in = position.planned_stop_loss_usdt + costs.total_reserved_costs_usdt
+            if all_in <= total_risk:
+                best = CostAwarePositionPlan(position, costs, all_in)
+                low = price_budget
+            else:
+                high = price_budget
+        except ValueError:
+            high = price_budget
+        if high - low <= max(Decimal("1e-18"), total_risk * Decimal("1e-12")):
+            break
+
+    if best is None:
+        raise ValueError("No minimum-quantity position fits the all-in risk budget and cost reserves")
+    return best
