@@ -27,10 +27,23 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          from decimal import Decimal, InvalidOperation
           from toobit.client import ToobitFuturesClient
 
           if not os.environ.get("TOOBIT_API_KEY") or not os.environ.get("TOOBIT_API_SECRET"):
               raise SystemExit("GitHub Actions secrets are missing or empty.")
+
+          def display_amount(row, field):
+              value = row.get(field)
+              if value is None:
+                  return "not provided by exchange"
+              try:
+                  amount = Decimal(str(value))
+              except (InvalidOperation, ValueError):
+                  raise SystemExit(f"Exchange returned an invalid numeric value for {field}.")
+              if not amount.is_finite():
+                  raise SystemExit(f"Exchange returned a non-finite value for {field}.")
+              return format(amount, "f")
 
           client = ToobitFuturesClient()
           exchange = client.get_exchange_info()
@@ -38,12 +51,27 @@ jobs:
           balances = client.get_futures_balance()
           positions = client.get_futures_positions()
 
+          usdt_rows = [row for row in balances if row.get("coin") == "USDT"]
+          if len(usdt_rows) != 1:
+              raise SystemExit(
+                  f"Expected exactly one USDT Futures balance row; received {len(usdt_rows)}."
+              )
+          usdt = usdt_rows[0]
+          if "balance" not in usdt or "availableBalance" not in usdt:
+              raise SystemExit("USDT balance response is missing balance or availableBalance.")
+
           print("Public Toobit market-data connection: OK")
           print(f"Contract metadata received: {len(contracts)} contracts")
           print("Signed Futures account read: OK")
-          print(f"Balance asset rows received: {len(balances)}")
+          print("----- USDT Futures balance (live read-only snapshot) -----")
+          print(f"Wallet balance: {display_amount(usdt, 'balance')} USDT")
+          print(f"Available balance: {display_amount(usdt, 'availableBalance')} USDT")
+          print(f"Position margin: {display_amount(usdt, 'positionMargin')} USDT")
+          print(f"Order margin: {display_amount(usdt, 'orderMargin')} USDT")
+          print(f"Cross unrealized PnL: {display_amount(usdt, 'crossUnRealizedPnl')} USDT")
+          print(f"Coupon balance: {display_amount(usdt, 'coupon')} USDT")
+          print("----- End balance snapshot -----")
           print("Signed Futures position read: OK")
           print(f"Position rows received: {len(positions)}")
-          print("No balances, position sizes, or account values were printed.")
-          print("No orders were created and no leverage or account settings were changed.")
+          print("This workflow performs read-only API requests; it creates no orders and changes no account settings.")
           PY
