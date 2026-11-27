@@ -43,11 +43,6 @@ class IocLimitPlanTests(unittest.TestCase):
 class IocOrderClientTests(unittest.TestCase):
     def setUp(self):
         self.client = ToobitFuturesClient(api_key="key", api_secret="secret")
-        self.plan = build_ioc_limit_plan(
-            side="LONG", contracts="1", contract_multiplier="1",
-            bids=[["99.9", "20"]], asks=[["100", "5"], ["100.1", "5"]],
-            price_tick="0.1",
-        )
         self.contract = {
             "symbol": "BTC-SWAP-USDT", "status": "TRADING",
             "quoteAsset": "USDT", "inverse": False,
@@ -57,6 +52,11 @@ class IocOrderClientTests(unittest.TestCase):
                 {"filterType": "LOT_SIZE", "minQty": "0.1", "stepSize": "0.1"},
             ],
             "contractMultiplier": "1", "minTradePrecision": "0.1",
+        }
+        self.book = {
+            "t": 100000,
+            "b": [["99.9", "20"]],
+            "a": [["100", "5"], ["100.1", "5"]],
         }
 
     def _order(self, status="FILLED", executed="1", average="100.1"):
@@ -79,15 +79,14 @@ class IocOrderClientTests(unittest.TestCase):
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
     def test_ioc_order_is_sent_and_fill_is_reconciled(self):
         with patch.object(self.client, "get_contract", return_value=self.contract), \
+             patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 500)), \
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
              patch.object(self.client, "get_open_algo_orders", return_value=[]), \
              patch.object(self.client, "_request_v2_json", return_value={}) as submit, \
              patch.object(self.client, "get_regular_order", side_effect=self._mock_order_lookup):
             result = self.client.place_ioc_limit_order(
-                symbol="BTC-SWAP-USDT", plan=self.plan,
-                quantity_contracts="1", book_timestamp_ms=100000,
-                exchange_server_time_ms=100500,
+                symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
                 planned_total_risk_usdt="0.20", allow_live_order=True,
             )
         self.assertEqual(result["executedQuantity"], Decimal("1"))
@@ -99,15 +98,14 @@ class IocOrderClientTests(unittest.TestCase):
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
     def test_ioc_partial_fill_is_reported_and_never_retried(self):
         with patch.object(self.client, "get_contract", return_value=self.contract), \
+             patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 500)), \
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
              patch.object(self.client, "get_open_algo_orders", return_value=[]), \
              patch.object(self.client, "_request_v2_json", return_value={}) as submit, \
              patch.object(self.client, "get_regular_order", side_effect=self._mock_partial_order_lookup):
             result = self.client.place_ioc_limit_order(
-                symbol="BTC-SWAP-USDT", plan=self.plan,
-                quantity_contracts="1", book_timestamp_ms=100000,
-                exchange_server_time_ms=100500,
+                symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
                 planned_total_risk_usdt="0.20", allow_live_order=True,
             )
         self.assertTrue(result["partialFill"])
@@ -119,22 +117,19 @@ class IocOrderClientTests(unittest.TestCase):
         with patch.object(self.client, "_request_v2_json") as submit:
             with self.assertRaises(Exception):
                 self.client.place_ioc_limit_order(
-                    symbol="BTC-SWAP-USDT", plan=self.plan,
-                    quantity_contracts="1", book_timestamp_ms=100000,
-                    exchange_server_time_ms=100500,
+                    symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
                     planned_total_risk_usdt="0.20", allow_live_order=True,
                 )
         submit.assert_not_called()
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
-    def test_stale_book_refused_before_submission(self):
+    def test_slow_order_book_refused_before_submission(self):
         with patch.object(self.client, "get_contract", return_value=self.contract), \
+             patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 2001)), \
              patch.object(self.client, "_request_v2_json") as submit:
             with self.assertRaises(Exception):
                 self.client.place_ioc_limit_order(
-                    symbol="BTC-SWAP-USDT", plan=self.plan,
-                    quantity_contracts="1", book_timestamp_ms=100000,
-                    exchange_server_time_ms=102001,
+                    symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
                     planned_total_risk_usdt="0.20", allow_live_order=True,
                 )
         submit.assert_not_called()
