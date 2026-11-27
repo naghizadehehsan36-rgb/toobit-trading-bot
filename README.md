@@ -13,9 +13,22 @@ A Python bot foundation for Toobit USDT-M perpetual futures.
 
 **Important:** Toobit risk limits are tiered. The highest leverage shown for a contract is not necessarily available at every position size. Larger exposure can require a lower leverage tier or cause an order to be rejected. The current client configures the contract-level maximum only; position-size-aware tier selection and order sizing must be completed before live order execution.
 
+## Exit policy: margin ROI and Mark Price
+
+The agreed strategy expresses profit and loss as a percentage of the margin allocated to an individual position (margin ROI), not as the underlying asset's raw price change.
+
+- Initial stop: `-32%` margin ROI.
+- At a peak ROI of `+64%`, move the stop to `0%` (break-even).
+- At `+128%`, move the stop to `+64%`.
+- At `+192%`, move the stop to `+128%`; continue locking the previous 64-percentage-point milestone at each new milestone.
+- There is no fixed take-profit. The position is intended to exit only when its stop is triggered.
+- Stop triggers must reference Toobit Mark Price, for both long and short positions.
+
+`src/toobit/risk.py` contains pure calculations for the locked ROI level and its corresponding linear-contract trigger price. It is not an exchange execution module: fees, funding, slippage, liquidation distance, exchange order parameters, and accepted-stop verification still need to be handled before live trading. The stop must be placed and maintained on the exchange; a five-minute GitHub Actions poll alone is not protective enough.
+
 ## Credentials
 
-Set `TOOBIT_API_KEY` and `TOOBIT_API_SECRET` as environment variables. Never put credentials in source code, chat, or GitHub. Create a key with Futures trading permission only and withdrawals disabled. The leverage endpoint changes account configuration but this client does not submit orders.
+Set `TOOBIT_API_KEY` and `TOOBIT_API_SECRET` as environment variables or protected GitHub Actions secrets. Never put credentials in source code or chat. Create a key with Futures/Contracts permission and withdrawals disabled.
 
 ## Tests
 
@@ -25,6 +38,8 @@ Run from the repository root:
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
+Tests have been added for the stop-policy calculations but must be run in a suitable Python environment before relying on them.
+
 ## Live trading status
 
-Order placement is not implemented in this integration. Do not treat successful leverage configuration as readiness for live trading. Risk sizing, isolated-margin configuration, stop-loss coverage, and execution safeguards are still required.
+Order placement and stop-order management are not implemented in this integration. Do not treat leverage configuration or stop-price calculations as readiness for live trading. Position sizing, isolated-margin configuration, Mark Price stop placement, liquidation-distance checks, persistent position state, and execution safeguards are still required.
