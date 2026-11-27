@@ -23,7 +23,7 @@ from decimal import Decimal
 from .leverage import tiers_from_risk_limits
 from .sizing import PositionPlan, calculate_position_plan, contract_quantity_rules
 from .leverage import select_max_leverage
-from .execution_guard import IocLimitPlan
+from .execution_guard import IocLimitPlan, build_ioc_limit_plan
 
 
 class ToobitAPIError(RuntimeError):
@@ -637,10 +637,35 @@ class ToobitFuturesClient:
             raise ToobitAPIError("Unexpected v2 cancel-order response")
         return response["data"]
 
+    def get_order_book_snapshot(
+        self, symbol: str, *, limit: int = 100
+    ) -> tuple[dict[str, Any], int]:
+        """Fetch one live depth snapshot and return its measured REST round-trip ms."""
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        if limit not in {5, 10, 20, 50, 100, 500, 1000}:
+            raise ValueError("unsupported order-book depth limit")
+        started = time.monotonic()
+        data = self._request(
+            "GET", "/quote/v1/depth", {"symbol": symbol, "limit": limit}
+        )
+        rtt_ms = int((time.monotonic() - started) * 1000)
+        if (
+            not isinstance(data, dict) or not {"t", "b", "a"}.issubset(data)
+            or not isinstance(data["b"], list) or not isinstance(data["a"], list)
+        ):
+            raise ToobitAPIError("Malformed live execution order-book response")
+        try:
+            matching_time = int(data["t"])
+        except (TypeError, ValueError) as exc:
+            raise ToobitAPIError("Order-book matching timestamp is invalid") from exc
+        if matching_time <= 0 or not data["b"] or not data["a"]:
+            raise ToobitAPIError("Order book has no valid timestamp or executable side")
+        return data, rtt_ms
+
     def place_ioc_limit_order(
-        self, *, symbol: str, plan: IocLimitPlan,
+        self, *, symbol: str, side: str,
         quantity_contracts: Decimal | str | int | float,
-        book_timestamp_ms: int, exchange_server_time_ms: int,
         planned_total_risk_usdt: Decimal | str | int | float,
         allow_live_order: bool = False, reconcile_timeout_seconds: float = 3.0,
     ) -> dict[str, Any]:
@@ -652,29 +677,17 @@ class ToobitFuturesClient:
         """
         if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_order is not True:
             raise ToobitAPIError("Live order gate is closed; explicit code and environment opt-in are both required")
-        if not symbol or not symbol.strip() or not isinstance(plan, IocLimitPlan):
-            raise ValueError("symbol and a validated IocLimitPlan are required")
-        if (
-            not isinstance(book_timestamp_ms, int)
-            or not isinstance(exchange_server_time_ms, int)
-            or book_timestamp_ms <= 0
-            or exchange_server_time_ms < book_timestamp_ms
-            or exchange_server_time_ms - book_timestamp_ms > 2000
-        ):
-            raise ToobitAPIError("Order book is stale, future-dated, or its age is unknown; refusing IOC order")
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        normalized_side = side.upper() if isinstance(side, str) else ""
+        if normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("side must be LONG or SHORT")
         quantity = Decimal(str(quantity_contracts))
         risk = Decimal(str(planned_total_risk_usdt))
         if not quantity.is_finite() or quantity <= 0:
             raise ValueError("quantity_contracts must be finite and positive")
         if not risk.is_finite() or risk <= 0 or risk > Decimal("0.25"):
             raise ToobitAPIError("Planned all-in trade risk must be positive and <= 0.25 USDT")
-        if plan.side not in {"LONG", "SHORT"} or plan.position_side != plan.side:
-            raise ValueError("invalid IOC plan side")
-        if plan.exchange_side != ("BUY" if plan.side == "LONG" else "SELL"):
-            raise ValueError("IOC plan exchange side does not match position side")
-        if plan.max_slippage_pct < 0 or plan.max_slippage_pct > Decimal("0.30"):
-            raise ToobitAPIError("IOC plan exceeds the approved 0.30% slippage ceiling")
-
         contract = self.get_contract(symbol)
         if contract.get("quoteAsset") != "USDT" or contract.get("inverse") is True:
             raise ToobitAPIError("Only linear USDT-margined contracts are allowed")
@@ -684,18 +697,34 @@ class ToobitFuturesClient:
         tick = Decimal(str(price_filter.get("tickSize", "0")))
         minimum_price = Decimal(str(price_filter.get("minPrice", "0")))
         maximum_price = Decimal(str(price_filter.get("maxPrice", "0")))
-        if (
-            tick <= 0 or minimum_price <= 0 or maximum_price < minimum_price
-            or plan.limit_price % tick != 0
-            or plan.limit_price < minimum_price or plan.limit_price > maximum_price
-        ):
-            raise ToobitAPIError("IOC price does not conform to current exchange PRICE_FILTER")
+        if tick <= 0 or minimum_price <= 0 or maximum_price < minimum_price:
+            raise ToobitAPIError("Invalid current exchange PRICE_FILTER")
         try:
             minimum_contracts, quantity_step = contract_quantity_rules(contract)
         except ValueError as exc:
             raise ToobitAPIError(f"Cannot validate IOC contract quantity: {exc}") from exc
         if quantity < minimum_contracts or quantity % quantity_step != 0:
             raise ToobitAPIError("IOC quantity violates current LOT_SIZE/minTradePrecision rules")
+        if quantity * Decimal(str(contract["contractMultiplier"])) <= 0:
+            raise ToobitAPIError("Invalid contract multiplier for IOC sizing")
+
+        # Re-fetch depth inside the execution method; never trust a caller-supplied
+        # book snapshot or price plan. REST round-trip must remain <= 2 seconds.
+        book, book_rtt_ms = self.get_order_book_snapshot(symbol, limit=100)
+        if book_rtt_ms > 2000:
+            raise ToobitAPIError("Execution order-book request exceeded 2 seconds")
+        try:
+            plan = build_ioc_limit_plan(
+                side=normalized_side,
+                contracts=quantity,
+                contract_multiplier=contract["contractMultiplier"],
+                bids=book["b"], asks=book["a"], price_tick=tick,
+                max_slippage="0.003", min_depth_multiple="3",
+            )
+        except (KeyError, ValueError, ArithmeticError) as exc:
+            raise ToobitAPIError(f"Live IOC order-book preflight failed: {exc}") from exc
+        if plan.limit_price < minimum_price or plan.limit_price > maximum_price:
+            raise ToobitAPIError("IOC price is outside current exchange PRICE_FILTER bounds")
 
         # This bot is single-position and single-entry: no existing positions
         # or open regular orders are allowed anywhere on the account.
