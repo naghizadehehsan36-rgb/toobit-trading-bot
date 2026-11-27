@@ -51,7 +51,7 @@ class IocOrderClientTests(unittest.TestCase):
         self.contract = {
             "symbol": "BTC-SWAP-USDT", "status": "TRADING",
             "quoteAsset": "USDT", "inverse": False,
-            "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1"}],
+            "filters": [\n                {"filterType": "PRICE_FILTER", "tickSize": "0.1"},\n                {"filterType": "LOT_SIZE", "minQty": "0.1", "stepSize": "0.1"},\n            ],\n            "contractMultiplier": "1", "minTradePrecision": "0.1",
         }
 
     def _order(self, status="FILLED", executed="1", average="100.1"):
@@ -68,7 +68,7 @@ class IocOrderClientTests(unittest.TestCase):
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
              patch.object(self.client, "_request_v2_json", return_value={}) as submit, \
-             patch.object(self.client, "get_regular_order", return_value=self._order()):
+             patch.object(self.client, "get_regular_order", side_effect=lambda **kw: {**self._order(), "clientOrderId": kw["client_order_id"]}):
             result = self.client.place_ioc_limit_order(
                 symbol="BTC-SWAP-USDT", plan=self.plan,
                 quantity_contracts="1", book_age_ms=500,
@@ -86,7 +86,7 @@ class IocOrderClientTests(unittest.TestCase):
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
              patch.object(self.client, "_request_v2_json", return_value={}) as submit, \
-             patch.object(self.client, "get_regular_order", return_value=self._order("CANCELED", "0.4", "100.1")):
+             patch.object(self.client, "get_regular_order", side_effect=lambda **kw: {**self._order("CANCELED", "0.4", "100.1"), "clientOrderId": kw["client_order_id"]}):
             result = self.client.place_ioc_limit_order(
                 symbol="BTC-SWAP-USDT", plan=self.plan,
                 quantity_contracts="1", book_age_ms=500,
