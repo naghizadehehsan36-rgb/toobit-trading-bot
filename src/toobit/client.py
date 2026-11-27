@@ -23,7 +23,7 @@ from decimal import Decimal
 from .leverage import tiers_from_risk_limits
 from .sizing import PositionPlan, calculate_position_plan, contract_quantity_rules
 from .leverage import select_max_leverage
-from .execution_guard import IocLimitPlan, build_ioc_limit_plan
+from .execution_guard import build_ioc_limit_plan
 
 
 class ToobitAPIError(RuntimeError):
