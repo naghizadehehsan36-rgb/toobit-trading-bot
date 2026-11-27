@@ -31,6 +31,11 @@ class PositionManagerTests(unittest.TestCase):
         }
         self.client.get_mark_price.return_value = Decimal("110")
         self.client.set_position_stop_loss.return_value = {"verified": True}
+        self.client.get_open_algo_orders.return_value = [{
+            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW", "triggerBy": "MARK_PRICE", "stopPrice": "96.8",
+        }]
 
     def _seed_state(self):
         from toobit.position_state import create_position_state, save_position_state
