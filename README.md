@@ -8,10 +8,12 @@ A Python bot foundation for Toobit USDT-M perpetual futures.
 - `GET /api/v1/futures/riskLimits?symbol=...`: reads current per-contract risk tiers and `maxLeverage` values.
 - `POST /api/v2/futures/leverage`: sets leverage for one contract using a signed HMAC-SHA256 request.
 - The client checks Toobit response fields before reporting that leverage was changed.
-- Missing or malformed risk-tier data fails closed; the client never invents a leverage value.
-- `set_max_leverage(symbol)` selects the highest `maxLeverage` in the live risk-tier response for that contract.
+- `get_leverage_tiers(symbol, mark_price)` converts the exchange risk brackets into quote-notional tiers using the contract multiplier and current Mark Price. The documented `riskLimits.quantity` is treated as a contract-count cap; this unit interpretation must be confirmed against the live contract's returned risk tiers before enabling any order workflow.
+- `src/toobit/sizing.py` calculates a risk-budgeted quantity, margin and leverage. It uses the initial stop policy of -32% margin ROI and rounds quantity down to exchange precision and LOT_SIZE increments.
+- `build_position_plan(...)` is read-only: it fetches the live Mark Price, USDT available Futures balance, contract multiplier, quantity filters and current risk tiers. It does not set leverage or place orders.
+- Missing, malformed, non-contiguous or unmatched risk-tier data fails closed.
 
-**Important:** Toobit risk limits are tiered. The highest leverage shown for a contract is not necessarily available at every position size. Larger exposure can require a lower leverage tier or cause an order to be rejected. The current client configures the contract-level maximum only; position-size-aware tier selection and order sizing must be completed before live order execution.
+**Important:** Leverage selection is size-aware and is based on the planned quote notional. The plan caps allocated margin at both the requested risk budget divided by the 32% initial-stop loss fraction and the configured fraction of available Futures margin. Fees, funding, slippage, maintenance margin and liquidation distance are not included in the simple stop-loss budget; additional safety buffers and a liquidation-distance check are still required before live order execution. The legacy `set_max_leverage(symbol)` method is not suitable for sizing a position and must not be used by a strategy runner.
 
 ## Exit policy: margin ROI and Mark Price
 
@@ -29,13 +31,14 @@ The agreed strategy expresses profit and loss as a percentage of the margin allo
 ## Position monitoring and exchange-side stop API
 
 - `get_futures_positions(symbol=None, side=None)` reads open USDT-M positions from `GET /api/v1/futures/positions`.
-- `set_position_stop_loss(...)` is an explicit live-account mutation using `POST /api/v1/futures/position/trading-stop` and hard-requires `MARK_PRICE`. It refuses to proceed unless exactly one matching open position is returned.
-- The stop endpoint is implemented but is not called by the scheduled connection check or any automatic trading loop. A successful API response still needs a follow-up query of open TP/SL orders to verify the stop is active and covers the intended quantity.
+- `set_position_stop_loss(...)` is an explicit live-account mutation using `POST /api/v1/futures/position/trading-stop` and hard-requires `MARK_PRICE`. It refuses to proceed unless exactly one matching open isolated position exists and the stop is on the protective side of the current Mark Price.
+- After the POST, the client calls `GET /api/v2/futures/open-algo-orders?stopCategory=STOP_PROFIT_LOSS` and requires exactly one effective `ORDER_NEW` stop-loss with `triggerBy=MARK_PRICE`, matching symbol, position side and stop price, and full-position quantity coverage.
+- The connection-check workflow does not call this live mutation. No live stop has yet been placed or verified on this account because the verified connection test returned zero open positions.
 - Stop ROI calculations remain in `src/toobit/risk.py`. They are pure calculations and are not yet connected to a persistent peak-ROI tracker or automated stop amendment loop.
 
 ## Live execution safeguards and status
 
-The repository is intentionally not yet authorized to open live positions. No automated entry, quantity sizing, max-loss cap, isolated-margin enforcement, persistent peak-ROI state, scheduled five-minute strategy runner, or end-to-end stop verification is enabled. These are required before a controlled live trial. Do not enable live execution merely because the read-connection workflow succeeds.
+The repository is intentionally not yet authorized to open live positions. No automated entry, persistent peak-ROI state, scheduled five-minute strategy runner, complete fee/funding-aware loss cap, or liquidation-distance check is enabled. Position sizing is implemented as a read-only plan, and stop placement has exchange read-back verification in code, but neither has been validated against a live open position. These are still required before a controlled live trial. Do not enable live execution merely because the read-connection workflow succeeds.
 
 ## Credentials
 
