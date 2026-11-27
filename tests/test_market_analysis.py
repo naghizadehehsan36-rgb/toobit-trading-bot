@@ -1,4 +1,5 @@
 import unittest
+from collections import Counter
 from decimal import Decimal
 
 from toobit.market_analysis import Candle, analyze_symbol, parse_candles
@@ -37,7 +38,7 @@ class MarketAnalysisTests(unittest.TestCase):
         rows = self.make_rows()
         server_time = rows[-1][0] + 300_000
         candles = parse_candles(rows, server_time_ms=server_time)
-        diagnostics = {"symbol_filter_rejections": {}, "direction_filter_rejections": {}}
+        diagnostics = {"symbol_filter_rejections": Counter(), "direction_filter_rejections": Counter()}
         result = analyze_symbol(
             symbol="TEST-SWAP-USDT",
             candles=candles,
