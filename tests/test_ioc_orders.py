@@ -153,7 +153,7 @@ class IocOrderClientTests(unittest.TestCase):
     def test_entry_manager_installs_and_verifies_mark_price_stop(self):
         position = {
             "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
-            "avgPrice": "100", "leverage": "10", "marginType": "ISOLATED",
+            "avgPrice": "100", "leverage": "10", "positionValue": "100", "margin": "10", "marginType": "ISOLATED",
         }
         with patch.object(self.client, "place_ioc_limit_order", return_value={
             "executedQuantity": Decimal("1"), "averageFillPrice": Decimal("100"),
@@ -178,7 +178,7 @@ class IocOrderClientTests(unittest.TestCase):
     def test_entry_manager_emergency_closes_if_stop_verification_fails(self):
         position = {
             "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
-            "avgPrice": "100", "leverage": "10", "marginType": "ISOLATED",
+            "avgPrice": "100", "leverage": "10", "positionValue": "100", "margin": "10", "marginType": "ISOLATED",
         }
         with patch.object(self.client, "place_ioc_limit_order", return_value={
             "executedQuantity": Decimal("1"), "averageFillPrice": Decimal("100"),
