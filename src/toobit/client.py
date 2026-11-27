@@ -437,7 +437,7 @@ class ToobitFuturesClient:
         start_ms = int(start.timestamp() * 1000)
         end_ms = start_ms + 86_400_000
         flows = self.get_balance_flows(
-            start_time_ms=start_ms, end_time_ms=min(end_ms, int(timestamp_ms) + 1),
+            start_time_ms=max(0, start_ms - 1), end_time_ms=min(end_ms, int(timestamp_ms) + 1),
             limit=1000,
         )
         if len(flows) >= 1000:
