@@ -150,7 +150,7 @@ def analyze_symbol(
     if D(str(volume_24h_usdt)) < D("1000000"):
         return []
     if len(candles) < 40:
-        raise ValueError("at least 650 completed 5m candles are required")
+        raise ValueError("at least 40 completed 5m candles are required")
 
     # Defend against callers accidentally passing an open or stale candle.
     completed = [c for c in candles if c.open_time + FIVE_MINUTES_MS <= now]
