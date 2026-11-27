@@ -79,11 +79,17 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             turnover = _decimal(ticker["qv"], "24h quote volume")
             if turnover >= Decimal("1000000"):
                 universe.append((symbol, turnover))
+            else:
+                universe_exclusions["24h_quote_volume_below_1m_usdt"] += 1
         except (ValueError, KeyError, TypeError):
+            universe_exclusions["invalid_24h_quote_volume"] += 1
             continue
     universe.sort(key=lambda item: item[1], reverse=True)
 
     candidates: list[dict] = []
+    symbol_rejections: Counter[str] = Counter()
+    direction_rejections: Counter[str] = Counter()
+    universe_exclusions: Counter[str] = Counter()
     skipped = 0
     failures = 0
     failure_reasons: Counter[str] = Counter()
@@ -153,6 +159,10 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
                 book_time_ms=book_time,
                 funding_rate=rate,
                 funding_period=period,
+                diagnostics={
+                    "symbol_filter_rejections": symbol_rejections,
+                    "direction_filter_rejections": direction_rejections,
+                },
             )
             for candidate in found:
                 candidate["volume_24h_usdt"] = turnover
@@ -189,6 +199,12 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
         "skipped_contracts": skipped,
         "failed_contracts": failures,
         "failure_reasons": dict(failure_reasons),
+        "strategy_diagnostics": {
+            "universe_exclusions": dict(universe_exclusions),
+            "symbol_filter_rejections": dict(symbol_rejections),
+            "direction_filter_rejections": dict(direction_rejections),
+            "counting_note": "First failing rule per direction; LONG and SHORT are counted separately. These are strategy rejections, not data failures.",
+        },
         "long_candidates": longs,
         "short_candidates": shorts,
         "best_signal": all_ranked[0] if all_ranked else None,
