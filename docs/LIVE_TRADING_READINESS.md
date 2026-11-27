@@ -56,3 +56,8 @@ Until every blocker above is resolved and verified, keep the bot in READ_ONLY mo
 5. Resolve remaining Funding horizon and risk-tier quantity-unit validation before any live enablement.
 
 Live entry remains disabled by default. No real order was submitted during these changes.
+
+
+### Implementation refinement — actual margin ROI and stop monotonicity
+
+The initial and trailing stop-price conversions now use effective leverage derived from the exchange's live `positionValue / margin` fields. This keeps the ROI-to-price conversion aligned with allocated isolated margin rather than assuming the configured leverage is always the actual margin ratio. Before amending a trailing stop, the manager also requires exactly one active Mark Price stop and refuses to replace a more protective existing stop with a looser one.
