@@ -49,7 +49,7 @@ Run from the repository root:
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-Tests have been added for the stop-policy calculations but must be run in a suitable Python environment before relying on them.
+The `Python tests` GitHub Actions workflow runs the unit-test suite on pushes to `main`, pull requests, and manual dispatch. A passing test run validates mocked logic only; it does not validate live exchange order behavior.
 
 ## Live trading status
 
