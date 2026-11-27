@@ -2,6 +2,16 @@
 
 A Python bot foundation for Toobit USDT-M perpetual futures.
 
+## Strategy scoring foundation
+
+- `src/toobit/scoring.py` implements the approved direction-specific 0–100 component scores using Decimal arithmetic.
+- Composite score: 30% five-minute movement, 30% fifteen-minute movement, 25% volume expansion, and 15% one-hour trend.
+- Movement scores interpolate from the required threshold to 3× that threshold.
+- Volume score interpolates from 2× to 6× the mean of the previous 20 completed five-minute candles.
+- One-hour trend score interpolates from 0.5% to 2% in the candidate direction.
+- Candidate ranking defaults to a minimum total score of 75 and returns at most the top 10.
+- These are pure calculation helpers only. Market-data collection, ATR/EMA filters, breakout validation, liquidity checks, and scheduled scanning are not implemented yet.
+
 ## Live leverage API integration
 
 - `GET /api/v1/exchangeInfo`: validates the contract and its current trading status.
@@ -34,7 +44,7 @@ The agreed strategy expresses profit and loss as a percentage of the margin allo
 - `get_futures_positions(symbol=None, side=None)` reads open USDT-M positions from `GET /api/v1/futures/positions`.
 - `set_position_stop_loss(...)` is an explicit live-account mutation using `POST /api/v1/futures/position/trading-stop` and hard-requires `MARK_PRICE`. It refuses to proceed unless exactly one matching open isolated position exists and the stop is on the protective side of the current Mark Price.
 - After the POST, the client calls `GET /api/v2/futures/open-algo-orders?stopCategory=STOP_PROFIT_LOSS` and requires exactly one effective `ORDER_NEW` stop-loss with `triggerBy=MARK_PRICE`, matching symbol, position side and stop price, and full-position quantity coverage.
-- The connection-check workflow does not call this live mutation. No live stop has yet been placed or verified on this account because the verified connection test returned zero open positions.
+- The connection-check workflow does not call this live mutation. No live stop has yet been placed or verified on this account.
 - Stop ROI calculations remain in `src/toobit/risk.py`. They are pure calculations and are not yet connected to a persistent peak-ROI tracker or automated stop amendment loop.
 
 ## Live execution safeguards and status
