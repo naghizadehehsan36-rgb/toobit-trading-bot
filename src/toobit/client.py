@@ -19,7 +19,8 @@ from urllib.request import Request, urlopen
 from decimal import Decimal
 
 from .leverage import tiers_from_risk_limits
-from .sizing import calculate_position_plan, contract_quantity_rules
+from .sizing import PositionPlan, calculate_position_plan, contract_quantity_rules
+from .leverage import select_max_leverage
 
 
 class ToobitAPIError(RuntimeError):
@@ -116,6 +117,44 @@ class ToobitFuturesClient:
             if row["side"] not in {"LONG", "SHORT"}:
                 raise ToobitAPIError("Unexpected position side in futures positions response")
         return data
+
+    def get_account_leverage(self, symbol: str) -> dict[str, Any]:
+        """Read configured leverage and margin mode for one contract."""
+        data = self._request(
+            "GET", "/api/v1/futures/accountLeverage", {"symbol": symbol}, signed=True
+        )
+        if not isinstance(data, list):
+            raise ToobitAPIError("Unexpected accountLeverage response")
+        rows = [row for row in data if isinstance(row, dict) and row.get("symbolId") == symbol]
+        if len(rows) != 1 or "leverage" not in rows[0] or "marginType" not in rows[0]:
+            raise ToobitAPIError(f"Missing or ambiguous account leverage data for {symbol}")
+        return rows[0]
+
+    def configure_leverage_for_plan(self, symbol: str, plan: PositionPlan) -> dict[str, Any]:
+        """Apply the plan leverage only after fresh tier and isolated-mode checks."""
+        if not isinstance(plan, PositionPlan):
+            raise TypeError("plan must be a PositionPlan")
+        positions = self.get_futures_positions(symbol=symbol)
+        if any(
+            row.get("symbol") == symbol and Decimal(str(row.get("position", "0"))) > 0
+            for row in positions
+        ):
+            raise ToobitAPIError("Refusing to change leverage while this contract has an open position")
+        account = self.get_account_leverage(symbol)
+        if account.get("marginType") != "ISOLATED":
+            raise ToobitAPIError("Refusing leverage configuration: contract margin mode is not ISOLATED")
+        mark_price = self.get_mark_price(symbol)
+        tiers = self.get_leverage_tiers(symbol, mark_price)
+        allowed = select_max_leverage(symbol, plan.notional_usdt, tiers)
+        if plan.leverage > allowed:
+            raise ToobitAPIError(
+                f"Planned leverage {plan.leverage} exceeds current tier maximum {allowed}"
+            )
+        changed = self.set_leverage(symbol, plan.leverage)
+        confirmed = self.get_account_leverage(symbol)
+        if int(confirmed["leverage"]) != plan.leverage or confirmed["marginType"] != "ISOLATED":
+            raise ToobitAPIError("Leverage or isolated margin mode read-back did not match the plan")
+        return {"configured": changed, "confirmed": confirmed, "tierMaximum": allowed}
 
     def get_mark_price(self, symbol: str) -> Decimal:
         if not symbol or not symbol.strip():
