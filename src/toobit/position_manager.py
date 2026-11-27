@@ -117,6 +117,33 @@ def manage_position_once(
     updated = update_position_peak(state, current_roi)
     stop_advanced = Decimal(updated["stop_roi_percent"]) > Decimal(state["stop_roi_percent"])
 
+    # Verify the effective exchange-side stop on every manager cycle, not only
+    # when a new ROI milestone is reached.
+    active_stops = [
+        order for order in client.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
+        if order.get("symbol") == symbol
+        and order.get("positionSide") == side
+        and order.get("stopOrderType") == "STOP_LOSS"
+        and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+        and order.get("status") == "ORDER_NEW"
+        and order.get("triggerBy") == "MARK_PRICE"
+    ]
+    if len(active_stops) != 1:
+        raise PositionManagementError("Exactly one active Mark Price protective stop is required")
+    active_stop = active_stops[0]
+    try:
+        active_stop_price = Decimal(str(active_stop["stopPrice"]))
+        active_stop_qty = Decimal(str(active_stop.get("origQty", "0")))
+    except Exception as exc:
+        raise PositionManagementError("Active protective stop price/quantity is malformed") from exc
+    if active_stop_qty != 0 and active_stop_qty < quantity:
+        raise PositionManagementError("Active Mark Price stop does not cover the entire live position")
+    current_mark = client.get_mark_price(symbol)
+    if (side == "LONG" and active_stop_price >= current_mark) or (
+        side == "SHORT" and active_stop_price <= current_mark
+    ):
+        raise PositionManagementError("Active Mark Price stop is on the wrong side of current Mark Price")
+
     if stop_advanced:
         contract = client.get_contract(symbol)
         filters = contract.get("filters", [])
@@ -133,23 +160,7 @@ def manage_position_once(
         if (side == "LONG" and stop_price >= mark) or (side == "SHORT" and stop_price <= mark):
             raise PositionManagementError("New trailing stop is not safely beyond current Mark Price")
 
-        active_stops = [
-            order for order in client.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
-            if order.get("symbol") == symbol
-            and order.get("positionSide") == side
-            and order.get("stopOrderType") == "STOP_LOSS"
-            and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
-            and order.get("status") == "ORDER_NEW"
-            and order.get("triggerBy") == "MARK_PRICE"
-        ]
-        if len(active_stops) != 1:
-            raise PositionManagementError(
-                "Exactly one active Mark Price protective stop is required before trailing amendments"
-            )
-        try:
-            existing_stop = Decimal(str(active_stops[0]["stopPrice"]))
-        except Exception as exc:
-            raise PositionManagementError("Existing protective stop price is malformed") from exc
+        existing_stop = active_stop_price
         # Never replace a more protective manually/exchange-adjusted stop with a looser one.
         tighter_or_equal = (
             stop_price >= existing_stop if side == "LONG" else stop_price <= existing_stop
@@ -162,7 +173,10 @@ def manage_position_once(
                 raise PositionManagementError("Updated Mark Price stop failed exchange read-back verification")
         updated["quantity_contracts"] = format(quantity, "f")
         updated["entry_price"] = format(entry, "f")
-        save_position_state(state_path, updated)
+    # Persist every new peak, even when it has not crossed the next 64-point rung.
+    updated["quantity_contracts"] = format(quantity, "f")
+    updated["entry_price"] = format(entry, "f")
+    save_position_state(state_path, updated)
 
     emergency_close = None
     if limit_hit:
