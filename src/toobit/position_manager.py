@@ -139,8 +139,9 @@ def manage_position_once(
     if active_stop_qty != 0 and active_stop_qty < quantity:
         raise PositionManagementError("Active Mark Price stop does not cover the entire live position")
     current_mark = client.get_mark_price(symbol)
-    if (side == "LONG" and active_stop_price >= current_mark) or (
-        side == "SHORT" and active_stop_price <= current_mark
+    if not limit_hit and (
+        (side == "LONG" and active_stop_price >= current_mark)
+        or (side == "SHORT" and active_stop_price <= current_mark)
     ):
         raise PositionManagementError("Active Mark Price stop is on the wrong side of current Mark Price")
 
