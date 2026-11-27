@@ -1122,7 +1122,7 @@ class ToobitFuturesClient:
             )
             tick = Decimal(str(price_filter["tickSize"]))
             raw_stop = stop_price_from_entry(actual_entry, leverage, normalized_side, "-32")
-            rounding = ROUND_FLOOR if normalized_side == "LONG" else ROUND_CEILING
+            rounding = ROUND_CEILING if normalized_side == "LONG" else ROUND_FLOOR
             stop_price = (raw_stop / tick).to_integral_value(rounding=rounding) * tick
             if stop_price <= 0:
                 raise ValueError("rounded stop price is not positive")
