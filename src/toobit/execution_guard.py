@@ -185,3 +185,80 @@ def calculate_cost_budget(
         funding_reserve_usdt=funding_reserve,
         total_reserved_costs_usdt=total_costs,
     )
+
+
+@dataclass(frozen=True)
+class IocLimitPlan:
+    side: str
+    exchange_side: str
+    position_side: str
+    limit_price: Decimal
+    best_price: Decimal
+    max_allowed_price: Decimal
+    max_slippage_pct: Decimal
+    book_estimate: BookEstimate
+
+
+def build_ioc_limit_plan(
+    *,
+    side: str,
+    contracts: Decimal | str | int | float,
+    contract_multiplier: Decimal | str | int | float,
+    bids: Sequence[Sequence[object]],
+    asks: Sequence[Sequence[object]],
+    price_tick: Decimal | str | int | float,
+    max_slippage: Decimal | str = MAX_SLIPPAGE,
+    min_depth_multiple: Decimal | str = MIN_DEPTH_MULTIPLE,
+) -> IocLimitPlan:
+    """Build a marketable LIMIT cap that cannot breach the slippage ceiling.
+
+    LONG buys are capped at floor(best ask * (1 + cap), tick).
+    SHORT sells are floored at ceil(best bid * (1 - cap), tick).
+    Tick rounding is deliberately toward a less aggressive price.
+    """
+    normalized = side.upper() if isinstance(side, str) else ""
+    if normalized not in {"LONG", "SHORT"}:
+        raise ValueError("side must be LONG or SHORT")
+    tick = _d(price_tick, "price_tick")
+    cap = _d(max_slippage, "max_slippage")
+    if tick <= 0 or cap <= 0 or cap >= 1:
+        raise ValueError("price_tick and max_slippage must be positive and below 100%")
+    levels = asks if normalized == "LONG" else bids
+    if not levels or not isinstance(levels[0], (list, tuple)) or len(levels[0]) < 2:
+        raise ValueError("best executable book level is missing")
+    best = _d(levels[0][0], "best executable price")
+    if best <= 0:
+        raise ValueError("best executable price must be positive")
+
+    estimate = estimate_market_execution(
+        side=normalized, contracts=contracts,
+        contract_multiplier=contract_multiplier,
+        bids=bids, asks=asks,
+        max_slippage=cap, min_depth_multiple=min_depth_multiple,
+    )
+    rounding = "ROUND_FLOOR" if normalized == "LONG" else "ROUND_CEILING"
+    raw_cap = best * (D("1") + cap) if normalized == "LONG" else best * (D("1") - cap)
+    units = (raw_cap / tick).to_integral_value(rounding=rounding)
+    limit_price = units * tick
+    if limit_price <= 0:
+        raise ValueError("rounded IOC limit price is not positive")
+    if normalized == "LONG" and limit_price < best:
+        raise ValueError("tick size prevents a marketable LONG IOC within the slippage ceiling")
+    if normalized == "SHORT" and limit_price > best:
+        raise ValueError("tick size prevents a marketable SHORT IOC within the slippage ceiling")
+    effective_slippage = (
+        (limit_price - best) / best if normalized == "LONG"
+        else (best - limit_price) / best
+    )
+    if effective_slippage < 0 or effective_slippage > cap:
+        raise ValueError("rounded IOC limit price violates slippage ceiling")
+    return IocLimitPlan(
+        side=normalized,
+        exchange_side="BUY" if normalized == "LONG" else "SELL",
+        position_side=normalized,
+        limit_price=limit_price,
+        best_price=best,
+        max_allowed_price=raw_cap,
+        max_slippage_pct=effective_slippage * D("100"),
+        book_estimate=estimate,
+    )
