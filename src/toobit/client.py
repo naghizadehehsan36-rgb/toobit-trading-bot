@@ -366,6 +366,129 @@ class ToobitFuturesClient:
             raise ToobitAPIError("Toobit did not confirm the requested leverage")
         return data
 
+    def get_commission_rates(self, symbol: str) -> dict[str, Decimal]:
+        """Read this account's actual Futures maker/taker fee rates for a symbol."""
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        data = self._request(
+            "GET", "/api/v1/futures/commissionRate", {"symbol": symbol}, signed=True
+        )
+        required = ("openMakerFee", "openTakerFee", "closeMakerFee", "closeTakerFee")
+        if not isinstance(data, dict) or any(key not in data for key in required):
+            raise ToobitAPIError("Incomplete Futures commission-rate response")
+        result: dict[str, Decimal] = {}
+        for key in required:
+            try:
+                value = Decimal(str(data[key]))
+            except Exception as exc:
+                raise ToobitAPIError(f"Invalid commission rate field: {key}") from exc
+            if not value.is_finite() or value < 0:
+                raise ToobitAPIError(f"Invalid commission rate field: {key}")
+            result[key] = value
+        return result
+
+    def get_user_trades(
+        self, symbol: str, *, start_time_ms: int, end_time_ms: int, limit: int = 1000
+    ) -> list[dict[str, Any]]:
+        """Read fills (including realized PnL and commission) for UTC accounting."""
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        if start_time_ms < 0 or end_time_ms <= start_time_ms or not 1 <= limit <= 1000:
+            raise ValueError("invalid trade-history time range or limit")
+        data = self._request(
+            "GET", "/api/v1/futures/userTrades",
+            {"symbol": symbol, "startTime": start_time_ms, "endTime": end_time_ms, "limit": limit},
+            signed=True,
+        )
+        if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+            raise ToobitAPIError("Unexpected Futures user-trades response")
+        required = {"id", "time", "symbol", "realizedPnl", "commission", "commissionAsset"}
+        if any(not required.issubset(row) for row in data):
+            raise ToobitAPIError("Malformed Futures user-trade row")
+        return data
+
+    def get_balance_flows(
+        self, *, start_time_ms: int, end_time_ms: int, limit: int = 1000
+    ) -> list[dict[str, Any]]:
+        """Read Futures balance flows; callers must classify funding flow types explicitly."""
+        if start_time_ms < 0 or end_time_ms <= start_time_ms or not 1 <= limit <= 1000:
+            raise ValueError("invalid balance-flow time range or limit")
+        data = self._request(
+            "GET", "/api/v1/futures/balanceFlow",
+            {"startTime": start_time_ms, "endTime": end_time_ms, "limit": limit},
+            signed=True,
+        )
+        if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+            raise ToobitAPIError("Unexpected Futures balance-flow response")
+        return data
+
+    def flash_close_position(
+        self, symbol: str, side: str, *, timeout_seconds: float = 5.0
+    ) -> dict[str, Any]:
+        """Emergency-close exactly one isolated position and verify it is gone.
+
+        This is a live account mutation. It must only be called by a separately
+        approved emergency-recovery workflow, never by the read-only scanner.
+        """
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        normalized_side = side.upper() if isinstance(side, str) else ""
+        if normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("side must be LONG or SHORT")
+        if timeout_seconds <= 0 or timeout_seconds > 30:
+            raise ValueError("timeout_seconds must be in (0, 30]")
+
+        positions = self.get_futures_positions(symbol=symbol, side=normalized_side)
+        open_rows = [
+            row for row in positions
+            if row.get("symbol") == symbol and row.get("side") == normalized_side
+            and Decimal(str(row.get("position", "0"))) > 0
+        ]
+        if len(open_rows) != 1:
+            raise ToobitAPIError(
+                f"Emergency close requires exactly one open {normalized_side} position for {symbol}"
+            )
+        if open_rows[0].get("marginType") != "ISOLATED":
+            raise ToobitAPIError("Emergency close refused: position is not ISOLATED")
+
+        response: dict[str, Any] | None = None
+        request_error: Exception | None = None
+        try:
+            response = self._request(
+                "POST", "/api/v1/futures/flashClose",
+                {"symbol": symbol, "side": normalized_side}, signed=True,
+            )
+            if not isinstance(response, dict) or not response.get("orderId"):
+                raise ToobitAPIError("Flash-close response did not contain an orderId")
+        except Exception as exc:
+            # A network timeout can happen after the exchange accepted the close.
+            # Always reconcile position state before deciding whether it failed.
+            request_error = exc
+
+        deadline = time.monotonic() + timeout_seconds
+        last_quantity = Decimal("0")
+        while time.monotonic() < deadline:
+            current = self.get_futures_positions(symbol=symbol, side=normalized_side)
+            remaining = [
+                row for row in current
+                if row.get("symbol") == symbol and row.get("side") == normalized_side
+                and Decimal(str(row.get("position", "0"))) > 0
+            ]
+            last_quantity = sum((Decimal(str(row["position"])) for row in remaining), Decimal("0"))
+            if not remaining:
+                return {
+                    "closed": True,
+                    "symbol": symbol,
+                    "side": normalized_side,
+                    "orderId": response.get("orderId") if response else None,
+                    "request_error": str(request_error) if request_error else None,
+                }
+            time.sleep(0.25)
+        raise ToobitAPIError(
+            f"Emergency close could not be verified; remaining contracts={last_quantity}; "
+            f"request_error={request_error}"
+        )
+
     def set_max_leverage(self, symbol: str) -> dict[str, Any]:
         """Set the highest leverage listed in current symbol risk tiers.
 
