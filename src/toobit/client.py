@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import time
+import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -22,6 +23,7 @@ from decimal import Decimal
 from .leverage import tiers_from_risk_limits
 from .sizing import PositionPlan, calculate_position_plan, contract_quantity_rules
 from .leverage import select_max_leverage
+from .execution_guard import IocLimitPlan
 
 
 class ToobitAPIError(RuntimeError):
@@ -551,6 +553,217 @@ class ToobitFuturesClient:
             f"Emergency close could not be verified; remaining contracts={last_quantity}; "
             f"request_error={request_error}"
         )
+
+
+    def _request_v2_json(
+        self, method: str, path: str, body: dict[str, Any], *,
+        extra_query: dict[str, Any] | None = None, signed: bool = True,
+    ) -> Any:
+        """Send compact JSON to a v2 route, signing query + exact raw body."""
+        if not path.startswith("/api/v2/"):
+            raise ValueError("JSON signing helper is restricted to /api/v2/ routes")
+        if not isinstance(body, dict) or not body:
+            raise ValueError("v2 JSON body must be a non-empty object")
+        payload = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        query: dict[str, Any] = dict(extra_query or {})
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if signed:
+            if not self.api_key or not self.api_secret:
+                raise ToobitAPIError("API credentials are required for signed v2 requests")
+            query["timestamp"] = int(time.time() * 1000)
+            query["recvWindow"] = 5000
+            headers["X-BB-APIKEY"] = self.api_key
+        query_string = urlencode(query)
+        if signed:
+            signature_input = query_string + payload
+            signature = hmac.new(
+                self.api_secret.encode("utf-8"),
+                signature_input.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            url_query = query_string + "&signature=" + signature
+        else:
+            url_query = query_string
+        url = f"{self.BASE_URL}{path}" + (f"?{url_query}" if url_query else "")
+        request = Request(url, data=payload.encode("utf-8"), headers=headers, method=method)
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                raw = response.read().decode("utf-8")
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise ToobitAPIError(f"Toobit HTTP {exc.code}: {detail}") from exc
+        except (URLError, TimeoutError) as exc:
+            raise ToobitAPIError(f"Toobit v2 network outcome may be unknown: {exc}") from exc
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ToobitAPIError("Toobit v2 returned invalid JSON; outcome may be unknown") from exc
+        if not isinstance(data, dict) or data.get("code") != 200:
+            raise ToobitAPIError(
+                f"Toobit v2 API error {data.get('code') if isinstance(data, dict) else 'unknown'}: "
+                f"{data.get('msg') if isinstance(data, dict) else 'unexpected response'}"
+            )
+        return data.get("data")
+
+    def get_regular_order(
+        self, *, order_id: str | None = None, client_order_id: str | None = None
+    ) -> dict[str, Any]:
+        if bool(order_id) == bool(client_order_id):
+            raise ValueError("provide exactly one of order_id or client_order_id")
+        params = {"orderId": order_id} if order_id else {"origClientOrderId": client_order_id}
+        response = self._request("GET", "/api/v2/futures/order", params, signed=True)
+        if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
+            raise ToobitAPIError("Unexpected v2 regular-order lookup response")
+        return response["data"]
+
+    def get_open_regular_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"limit": 1000, "category": "USDT"}
+        if symbol:
+            params["symbol"] = symbol
+        response = self._request("GET", "/api/v2/futures/open-orders", params, signed=True)
+        if not isinstance(response, dict) or not isinstance(response.get("data"), list):
+            raise ToobitAPIError("Unexpected v2 open-orders response")
+        if any(not isinstance(row, dict) for row in response["data"]):
+            raise ToobitAPIError("Malformed v2 open-order row")
+        return response["data"]
+
+    def cancel_regular_order(self, *, order_id: str | None = None, client_order_id: str | None = None) -> dict[str, Any]:
+        if bool(order_id) == bool(client_order_id):
+            raise ValueError("provide exactly one of order_id or client_order_id")
+        params = {"orderId": order_id} if order_id else {"origClientOrderId": client_order_id}
+        params["category"] = "USDT"
+        response = self._request("DELETE", "/api/v2/futures/order", params, signed=True)
+        if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
+            raise ToobitAPIError("Unexpected v2 cancel-order response")
+        return response["data"]
+
+    def place_ioc_limit_order(
+        self, *, symbol: str, plan: IocLimitPlan,
+        quantity_contracts: Decimal | str | int | float,
+        book_age_ms: int, planned_total_risk_usdt: Decimal | str | int | float,
+        allow_live_order: bool = False, reconcile_timeout_seconds: float = 3.0,
+    ) -> dict[str, Any]:
+        """Submit one explicitly enabled IOC opening order and reconcile its final fill.
+
+        This is a live TRADE mutation. It is intentionally not called by the
+        scanner. A separate manager must immediately protect any non-zero fill
+        with a verified exchange-side Mark Price stop before normal operation.
+        """
+        if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_order is not True:
+            raise ToobitAPIError("Live order gate is closed; explicit code and environment opt-in are both required")
+        if not symbol or not symbol.strip() or not isinstance(plan, IocLimitPlan):
+            raise ValueError("symbol and a validated IocLimitPlan are required")
+        if not isinstance(book_age_ms, int) or not 0 <= book_age_ms <= 2000:
+            raise ToobitAPIError("Order book is stale or its age is unknown; refusing IOC order")
+        quantity = Decimal(str(quantity_contracts))
+        risk = Decimal(str(planned_total_risk_usdt))
+        if not quantity.is_finite() or quantity <= 0:
+            raise ValueError("quantity_contracts must be finite and positive")
+        if not risk.is_finite() or risk <= 0 or risk > Decimal("0.25"):
+            raise ToobitAPIError("Planned all-in trade risk must be positive and <= 0.25 USDT")
+        if plan.side not in {"LONG", "SHORT"} or plan.position_side != plan.side:
+            raise ValueError("invalid IOC plan side")
+        if plan.exchange_side != ("BUY" if plan.side == "LONG" else "SELL"):
+            raise ValueError("IOC plan exchange side does not match position side")
+
+        contract = self.get_contract(symbol)
+        if contract.get("quoteAsset") != "USDT" or contract.get("inverse") is True:
+            raise ToobitAPIError("Only linear USDT-margined contracts are allowed")
+        if not any(row.get("filterType") == "PRICE_FILTER" for row in contract.get("filters", [])):
+            raise ToobitAPIError("Contract has no PRICE_FILTER; refusing IOC order")
+        price_filter = next(row for row in contract["filters"] if row.get("filterType") == "PRICE_FILTER")
+        tick = Decimal(str(price_filter.get("tickSize", "0")))
+        if tick <= 0 or plan.limit_price % tick != 0:
+            raise ToobitAPIError("IOC price does not conform to current exchange tick size")
+
+        # This bot is single-position and single-entry: no existing positions
+        # or open regular orders are allowed anywhere on the account.
+        positions = self.get_futures_positions()
+        if any(Decimal(str(row.get("position", "0"))) > 0 for row in positions):
+            raise ToobitAPIError("An account position already exists; maximum-one-position rule")
+        if self.get_open_regular_orders():
+            raise ToobitAPIError("Existing regular orders found; refusing a second entry")
+        client_id = "bot-ioc-" + uuid.uuid4().hex[:24]
+        body = {
+            "symbol": symbol,
+            "side": plan.exchange_side,
+            "positionSide": plan.position_side,
+            "type": "LIMIT",
+            "newClientOrderId": client_id,
+            "quantity": format(quantity, "f"),
+            "price": format(plan.limit_price, "f"),
+            "timeInForce": "IOC",
+            "category": "USDT",
+        }
+        submission_error: Exception | None = None
+        try:
+            self._request_v2_json("POST", "/api/v2/futures/order", body)
+        except Exception as exc:
+            # Never blindly retry an ambiguous order submission.
+            submission_error = exc
+
+        deadline = time.monotonic() + min(max(reconcile_timeout_seconds, 0.5), 10.0)
+        order: dict[str, Any] | None = None
+        last_error: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                order = self.get_regular_order(client_order_id=client_id)
+                if order.get("symbol") != symbol or order.get("clientOrderId") != client_id:
+                    raise ToobitAPIError("Order read-back identity mismatch")
+                if order.get("side") != plan.exchange_side or order.get("positionSide") != plan.position_side:
+                    raise ToobitAPIError("Order read-back side mismatch")
+                if order.get("timeInForce") != "IOC" or order.get("type") != "LIMIT":
+                    raise ToobitAPIError("Exchange read-back does not confirm LIMIT IOC")
+                status = order.get("status")
+                if status in {"FILLED", "CANCELED", "REJECTED"}:
+                    break
+                last_error = ToobitAPIError(f"IOC order remains non-terminal: {status}")
+            except Exception as exc:
+                last_error = exc
+            time.sleep(0.15)
+
+        if order is None:
+            raise ToobitAPIError(
+                f"IOC submission outcome is unknown; do not retry. clientOrderId={client_id}; "
+                f"submit_error={submission_error}; lookup_error={last_error}"
+            )
+        if order.get("status") not in {"FILLED", "CANCELED", "REJECTED"}:
+            try:
+                self.cancel_regular_order(client_order_id=client_id)
+                order = self.get_regular_order(client_order_id=client_id)
+            except Exception as exc:
+                raise ToobitAPIError(
+                    f"IOC remainder could not be canceled/reconciled; manual account check required; "
+                    f"clientOrderId={client_id}; error={exc}"
+                ) from exc
+
+        try:
+            original = Decimal(str(order["origQty"]))
+            executed = Decimal(str(order["executedQty"]))
+            average = Decimal(str(order["avgPrice"]))
+            limit_price = Decimal(str(order["price"]))
+        except (KeyError, ArithmeticError, ValueError) as exc:
+            raise ToobitAPIError("Malformed IOC final order quantities/prices") from exc
+        if any(not value.is_finite() for value in (original, executed, average, limit_price)):
+            raise ToobitAPIError("Non-finite IOC final order fields")
+        if original != quantity or executed < 0 or executed > original:
+            raise ToobitAPIError("IOC final quantity does not reconcile with submitted order")
+        if executed > 0 and average <= 0:
+            raise ToobitAPIError("Non-zero IOC fill has no valid average fill price")
+        if executed == 0 and average != 0:
+            raise ToobitAPIError("Zero-fill IOC has an unexpected average fill price")
+        if limit_price != plan.limit_price:
+            raise ToobitAPIError("Exchange IOC limit price differs from requested price cap")
+        if order.get("status") == "FILLED" and executed != original:
+            raise ToobitAPIError("FILLED IOC status does not match executed quantity")
+        return {
+            "symbol": symbol, "clientOrderId": client_id,
+            "status": order["status"], "originalQuantity": original,
+            "executedQuantity": executed, "averageFillPrice": average,
+            "limitPrice": limit_price, "partialFill": executed > 0 and executed < original,
+            "submissionError": str(submission_error) if submission_error else None,
+            "rawOrder": order,
+        }
 
     def set_max_leverage(self, symbol: str) -> dict[str, Any]:
         """Set the highest leverage listed in current symbol risk tiers.
