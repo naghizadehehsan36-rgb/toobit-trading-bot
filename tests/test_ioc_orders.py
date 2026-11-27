@@ -134,6 +134,48 @@ class IocOrderClientTests(unittest.TestCase):
                 )
         submit.assert_not_called()
 
+    @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
+    def test_entry_manager_installs_and_verifies_mark_price_stop(self):
+        position = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
+            "avgPrice": "100", "leverage": "10", "marginType": "ISOLATED",
+        }
+        with patch.object(self.client, "place_ioc_limit_order", return_value={
+            "executedQuantity": Decimal("1"), "averageFillPrice": Decimal("100"),
+        }), \
+             patch.object(self.client, "get_futures_positions", return_value=[position]), \
+             patch.object(self.client, "get_contract", return_value=self.contract), \
+             patch.object(self.client, "set_position_stop_loss", return_value={"verified": True}) as set_stop:
+            result = self.client.place_ioc_entry_and_protect(
+                symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
+                planned_total_risk_usdt="0.20", allow_live_order=True,
+            )
+        self.assertTrue(result["protected"])
+        self.assertEqual(result["initialStopPrice"], Decimal("96.8"))
+        set_stop.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("96.8"), trigger_by="MARK_PRICE"
+        )
+
+    @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
+    def test_entry_manager_emergency_closes_if_stop_verification_fails(self):
+        position = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
+            "avgPrice": "100", "leverage": "10", "marginType": "ISOLATED",
+        }
+        with patch.object(self.client, "place_ioc_limit_order", return_value={
+            "executedQuantity": Decimal("1"), "averageFillPrice": Decimal("100"),
+        }), \
+             patch.object(self.client, "get_futures_positions", return_value=[position]), \
+             patch.object(self.client, "get_contract", return_value=self.contract), \
+             patch.object(self.client, "set_position_stop_loss", side_effect=RuntimeError("stop rejected")), \
+             patch.object(self.client, "flash_close_position", return_value={"closed": True}) as close:
+            result = self.client.place_ioc_entry_and_protect(
+                symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
+                planned_total_risk_usdt="0.20", allow_live_order=True,
+            )
+        self.assertTrue(result["emergencyClosed"])
+        close.assert_called_once_with("BTC-SWAP-USDT", "LONG")
+
     def test_v2_json_signature_uses_query_plus_exact_compact_body(self):
         response = Mock()
         response.__enter__ = Mock(return_value=response)
