@@ -61,6 +61,8 @@ def parse_candles(rows: Iterable[list], *, server_time_ms: int) -> list[Candle]:
     parsed.sort(key=lambda candle: candle.open_time)
     if any(b.open_time - a.open_time != FIVE_MINUTES_MS for a, b in zip(parsed, parsed[1:])):
         raise ValueError("missing or irregular five-minute candles")
+    if parsed and server_time_ms - (parsed[-1].open_time + FIVE_MINUTES_MS) > FIVE_MINUTES_MS:
+        raise ValueError("five-minute candle series is stale")
     return parsed
 
 
