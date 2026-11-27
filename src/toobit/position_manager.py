@@ -145,35 +145,35 @@ def manage_position_once(
     ):
         raise PositionManagementError("Active Mark Price stop is on the wrong side of current Mark Price")
 
-    if stop_advanced:
-        contract = client.get_contract(symbol)
-        filters = contract.get("filters", [])
-        price_filters = [item for item in filters if item.get("filterType") == "PRICE_FILTER"]
-        if len(price_filters) != 1:
-            raise PositionManagementError("Missing or ambiguous PRICE_FILTER; protective stop not amended")
-        tick = Decimal(str(price_filters[0].get("tickSize", "0")))
-        if not tick.is_finite() or tick <= 0:
-            raise PositionManagementError("Invalid PRICE_FILTER tick size")
-        raw_stop = stop_price_from_entry(entry, effective_leverage, side, updated["stop_roi_percent"])
-        rounding = ROUND_CEILING if side == "LONG" else ROUND_FLOOR
-        stop_price = (raw_stop / tick).to_integral_value(rounding=rounding) * tick
-        mark = client.get_mark_price(symbol)
-        if (side == "LONG" and stop_price >= mark) or (side == "SHORT" and stop_price <= mark):
-            raise PositionManagementError("New trailing stop is not safely beyond current Mark Price")
-
-        existing_stop = active_stop_price
-        # Never replace a more protective manually/exchange-adjusted stop with a looser one.
-        tighter_or_equal = (
-            stop_price >= existing_stop if side == "LONG" else stop_price <= existing_stop
-        )
-        if tighter_or_equal and stop_price != existing_stop:
+    contract = client.get_contract(symbol)
+    filters = contract.get("filters", [])
+    price_filters = [item for item in filters if item.get("filterType") == "PRICE_FILTER"]
+    if len(price_filters) != 1:
+        raise PositionManagementError("Missing or ambiguous PRICE_FILTER; protective stop not amended")
+    tick = Decimal(str(price_filters[0].get("tickSize", "0")))
+    if not tick.is_finite() or tick <= 0:
+        raise PositionManagementError("Invalid PRICE_FILTER tick size")
+    raw_stop = stop_price_from_entry(entry, effective_leverage, side, updated["stop_roi_percent"])
+    rounding = ROUND_CEILING if side == "LONG" else ROUND_FLOOR
+    desired_stop = (raw_stop / tick).to_integral_value(rounding=rounding) * tick
+    # Never replace a more protective manually/exchange-adjusted stop with a looser one.
+    needs_repair = (
+        desired_stop > active_stop_price if side == "LONG" else desired_stop < active_stop_price
+    )
+    if needs_repair:
+        if (side == "LONG" and desired_stop >= current_mark) or (
+            side == "SHORT" and desired_stop <= current_mark
+        ):
+            if not limit_hit:
+                raise PositionManagementError("Required Mark Price stop is already crossed; manual/urgent reconciliation required")
+        else:
             protection = client.set_position_stop_loss(
-                symbol, side, stop_price, trigger_by="MARK_PRICE"
+                symbol, side, desired_stop, trigger_by="MARK_PRICE"
             )
             if protection.get("verified") is not True:
                 raise PositionManagementError("Updated Mark Price stop failed exchange read-back verification")
-        updated["quantity_contracts"] = format(quantity, "f")
-        updated["entry_price"] = format(entry, "f")
+    updated["quantity_contracts"] = format(quantity, "f")
+    updated["entry_price"] = format(entry, "f")
     # Persist every new peak, even when it has not crossed the next 64-point rung.
     updated["quantity_contracts"] = format(quantity, "f")
     updated["entry_price"] = format(entry, "f")
