@@ -36,7 +36,7 @@ jobs:
         if: steps.previous_oi.outputs.run_id != ''
         uses: actions/download-artifact@v8
         with:
-          name: oi-history
+          name: bot-state
           path: .state
           run-id: ${{ steps.previous_oi.outputs.run_id }}
           github-token: ${{ github.token }}
@@ -49,10 +49,10 @@ jobs:
         run: python -m toobit.scan
 
       - name: Save Open Interest history
-        if: always() && hashFiles('.state/open_interest.json') != ''
+        if: always() && hashFiles('.state/**') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: oi-history
-          path: .state/open_interest.json
-          retention-days: 1
+          name: bot-state
+          path: .state/
+          retention-days: 30
           if-no-files-found: error
