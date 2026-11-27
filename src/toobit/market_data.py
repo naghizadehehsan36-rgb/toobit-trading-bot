@@ -44,16 +44,26 @@ class ToobitMarketData:
                 raise ToobitAPIError("Futures book-ticker row is missing required fields")
         return data
 
-    def klines(self, symbol: str, *, interval: str = "5m", limit: int = 700) -> list[list]:
+    def klines(
+        self, symbol: str, *, interval: str = "5m", limit: int = 700,
+        start_time_ms: int | None = None, end_time_ms: int | None = None,
+    ) -> list[list]:
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
         if interval not in {"5m", "15m", "1h"}:
             raise ValueError("unsupported strategy interval")
         if not 1 <= limit <= 1000:
             raise ValueError("kline limit must be between 1 and 1000")
+        if start_time_ms is None or end_time_ms is None:
+            raise ValueError("explicit start_time_ms and end_time_ms are required for historical klines")
+        if start_time_ms < 0 or end_time_ms <= start_time_ms:
+            raise ValueError("invalid kline time range")
         data = self.client._request(
             "GET", "/quote/v1/klines",
-            {"symbol": symbol, "interval": interval, "limit": limit},
+            {
+                "symbol": symbol, "interval": interval, "limit": limit,
+                "startTime": start_time_ms, "endTime": end_time_ms,
+            },
         )
         if not isinstance(data, list):
             raise ToobitAPIError("Invalid Futures kline response")
