@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import time
+from datetime import datetime, timezone, timedelta
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -421,6 +422,68 @@ class ToobitFuturesClient:
         if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
             raise ToobitAPIError("Unexpected Futures balance-flow response")
         return data
+
+    def get_daily_risk_snapshot(self, *, timestamp_ms: int) -> dict[str, Decimal]:
+        """Aggregate UTC-day realized PnL, fees, funding and current unrealized PnL.
+
+        Uses Futures balance-flow categories PNL/FEE/FUNDING_SETTLEMENT and
+        current open-position unrealized PnL. If the day exceeds one page or
+        any required record is malformed, it refuses to return a partial total.
+        """
+        if int(timestamp_ms) <= 0:
+            raise ValueError("timestamp_ms must be positive")
+        now = datetime.fromtimestamp(int(timestamp_ms) / 1000, tz=timezone.utc)
+        start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+        start_ms = int(start.timestamp() * 1000)
+        end_ms = start_ms + 86_400_000
+        flows = self.get_balance_flows(
+            start_time_ms=start_ms, end_time_ms=min(end_ms, int(timestamp_ms) + 1),
+            limit=1000,
+        )
+        if len(flows) >= 1000:
+            raise ToobitAPIError("UTC daily balance-flow history reached page limit; refusing partial risk accounting")
+
+        realized = Decimal("0")
+        fees = Decimal("0")
+        funding_paid = Decimal("0")
+        for row in flows:
+            try:
+                created = int(row["created"])
+                coin = row.get("coinId", row.get("coin"))
+                flow_type = str(row["flowType"])
+                change = Decimal(str(row["change"]))
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                raise ToobitAPIError("Malformed Futures balance-flow row; daily risk accounting unavailable") from exc
+            if not change.is_finite() or created < start_ms or created > int(timestamp_ms):
+                raise ToobitAPIError("Invalid or out-of-window Futures balance-flow row")
+            if coin != "USDT":
+                continue
+            if flow_type == "PNL":
+                realized += change
+            elif flow_type == "FEE":
+                fees -= change
+            elif flow_type == "FUNDING_SETTLEMENT":
+                funding_paid -= change
+
+        positions = self.get_futures_positions()
+        unrealized = Decimal("0")
+        for row in positions:
+            try:
+                quantity = Decimal(str(row["position"]))
+                value = Decimal(str(row["unrealizedPnL"]))
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                raise ToobitAPIError("Malformed open-position PnL; daily risk accounting unavailable") from exc
+            if not quantity.is_finite() or not value.is_finite() or quantity < 0:
+                raise ToobitAPIError("Invalid open-position PnL; daily risk accounting unavailable")
+            if quantity > 0:
+                unrealized += value
+
+        return {
+            "realized_pnl_usdt": realized,
+            "unrealized_pnl_usdt": unrealized,
+            "fees_usdt": fees,
+            "funding_paid_usdt": funding_paid,
+        }
 
     def flash_close_position(
         self, symbol: str, side: str, *, timeout_seconds: float = 5.0
