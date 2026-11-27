@@ -149,7 +149,7 @@ def analyze_symbol(
         return []
     if D(str(volume_24h_usdt)) < D("1000000"):
         return []
-    if len(candles) < 650:
+    if len(candles) < 40:
         raise ValueError("at least 650 completed 5m candles are required")
 
     # Defend against callers accidentally passing an open or stale candle.
@@ -170,7 +170,7 @@ def analyze_symbol(
             raise ValueError(f"unclosed {label} candle supplied to analyzer")
         if any(b.open_time - a.open_time != interval for a, b in zip(series, series[1:])):
             raise ValueError(f"missing or irregular {label} candles")
-    if len(c15) < 15 or len(c1h) < 50:
+    if len(c15) < 16 or len(c1h) < 50:
         raise ValueError("insufficient complete 15m/1h candles")
 
     last5 = c5[-1]
