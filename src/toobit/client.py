@@ -1,9 +1,9 @@
 """Toobit USDT-M Futures API client.
 
-Supports public market data, authenticated balance/position reads, leverage
-configuration, and an explicit exchange-side Mark Price stop update. It does
-not open or close positions. Stop updates are live account mutations and must
-only be called by an explicitly approved execution workflow.
+Supports public market data, authenticated account reads, leverage
+configuration, Mark Price stop updates, and a reconciled emergency flash-close.
+It deliberately has no automatic entry-order workflow. All account mutations
+must only be called by an explicitly approved execution workflow.
 """
 from __future__ import annotations
 
