@@ -133,6 +133,19 @@ class IocOrderClientTests(unittest.TestCase):
         submit.assert_not_called()
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
+    def test_daily_loss_limit_blocks_ioc_before_any_order_submission(self):
+        with patch.object(self.client, "get_daily_risk_snapshot", return_value={
+            "realized_pnl_usdt": Decimal("-1.25"), "unrealized_pnl_usdt": Decimal("0"),
+            "fees_usdt": Decimal("0"), "funding_paid_usdt": Decimal("0"),
+        }), patch.object(self.client, "_request_v2_json") as submit:
+            with self.assertRaises(Exception):
+                self.client.place_ioc_limit_order(
+                    symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
+                    planned_total_risk_usdt="0.20", allow_live_order=True,
+                )
+        submit.assert_not_called()
+
+    @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
     def test_slow_order_book_refused_before_submission(self):
         with patch.object(self.client, "get_daily_risk_snapshot", return_value={
             "realized_pnl_usdt": Decimal("0"), "unrealized_pnl_usdt": Decimal("0"),
