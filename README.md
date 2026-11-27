@@ -26,7 +26,7 @@ The agreed strategy expresses profit and loss as a percentage of the margin allo
 - There is no fixed take-profit. The position is intended to exit only when its stop is triggered.
 - Stop triggers must reference Toobit Mark Price, for both long and short positions.
 
-`src/toobit/risk.py` contains pure calculations for the locked ROI level and its corresponding linear-contract trigger price. It is not an exchange execution module: fees, funding, slippage, liquidation distance, exchange order parameters, and accepted-stop verification still need to be handled before live trading. The stop must be placed and maintained on the exchange; a five-minute GitHub Actions poll alone is not protective enough.
+`src/toobit/risk.py` contains pure calculations for the locked ROI level and its corresponding linear-contract trigger price. `set_position_stop_loss(...)` is the exchange execution method for a fixed stop, and it performs an open-order read-back check after the update. Fees, funding, slippage and liquidation distance are not included in the simplified ROI-to-price conversion. The stop must be placed and maintained on the exchange; a five-minute GitHub Actions poll alone is not protective enough.
 
 ## Position monitoring and exchange-side stop API
 
@@ -56,4 +56,4 @@ The `Python tests` GitHub Actions workflow runs the unit-test suite on pushes to
 
 ## Live trading status
 
-Live entry-order placement and the automated five-minute strategy runner are not implemented. The client contains an explicit Mark Price stop-update method, but it has not been exercised against a live position and is not automatically called. Position sizing, hard max-loss limits, isolated-margin enforcement, liquidation-distance checks, persistent peak-ROI state, stop-order read-back verification, and execution safeguards are still required before live trading.
+Live entry-order placement and the automated five-minute strategy runner are not implemented. Position sizing is implemented as a read-only plan, and the stop-update method performs Mark Price order read-back verification in code; neither has been exercised against a live position. Fee/funding-aware hard loss caps, liquidation-distance checks, persistent peak-ROI state, automated monitoring and end-to-end execution safeguards remain required before live trading.
