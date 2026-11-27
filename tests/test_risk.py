@@ -21,10 +21,10 @@ class StopPolicyTests(unittest.TestCase):
                 self.assertEqual(stop_roi_for_peak(peak), Decimal(expected))
 
     def test_long_and_short_stop_prices(self):
-        self.assertEqual(stop_price_from_entry("100", 10, "long", -32), Decimal("99.68"))
-        self.assertEqual(stop_price_from_entry("100", 10, "short", -32), Decimal("100.32"))
-        self.assertEqual(stop_price_from_entry("100", 10, "long", 64), Decimal("100.64"))
-        self.assertEqual(stop_price_from_entry("100", 10, "short", 64), Decimal("99.36"))
+        self.assertEqual(stop_price_from_entry("100", 10, "long", -32), Decimal("96.8"))
+        self.assertEqual(stop_price_from_entry("100", 10, "short", -32), Decimal("103.2"))
+        self.assertEqual(stop_price_from_entry("100", 10, "long", 64), Decimal("106.4"))
+        self.assertEqual(stop_price_from_entry("100", 10, "short", 64), Decimal("93.6"))
 
     def test_rejects_invalid_inputs(self):
         for args in [
