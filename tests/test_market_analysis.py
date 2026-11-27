@@ -6,7 +6,7 @@ from toobit.market_analysis import Candle, analyze_symbol, parse_candles
 
 class MarketAnalysisTests(unittest.TestCase):
     def make_rows(self, count=660):
-        start = 1_700_000_000_000
+        start = (1_700_000_000_000 // 300_000) * 300_000
         return [
             [start + i * 300_000, "100", "100.1", "99.9", "100", "10", 0, "1000"]
             for i in range(count)
