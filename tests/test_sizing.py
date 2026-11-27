@@ -2,7 +2,7 @@ import unittest
 from decimal import Decimal
 
 from toobit.leverage import tiers_from_risk_limits
-from toobit.sizing import calculate_position_plan
+from toobit.sizing import calculate_position_plan, contract_quantity_rules
 
 
 class PositionSizingTests(unittest.TestCase):
@@ -34,6 +34,16 @@ class PositionSizingTests(unittest.TestCase):
         self.assertLessEqual(plan.margin_usdt, Decimal("50"))
         self.assertLessEqual(plan.leverage, 50)
         self.assertGreater(plan.quantity_contracts, 0)
+
+    def test_contract_quantity_rules_use_lot_size_and_precision(self):
+        contract = {
+            "contractMultiplier": "0.01",
+            "minTradePrecision": "0.1",
+            "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"}],
+        }
+        minimum, step = contract_quantity_rules(contract)
+        self.assertEqual(minimum, Decimal("0.1"))
+        self.assertEqual(step, Decimal("0.1"))
 
     def test_invalid_margin_fraction_fails_closed(self):
         with self.assertRaises(ValueError):
