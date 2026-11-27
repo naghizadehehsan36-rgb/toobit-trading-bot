@@ -136,6 +136,10 @@ def manage_position_once(
         active_stop_qty = Decimal(str(active_stop.get("origQty", "0")))
     except Exception as exc:
         raise PositionManagementError("Active protective stop price/quantity is malformed") from exc
+    if not active_stop_price.is_finite() or active_stop_price <= 0:
+        raise PositionManagementError("Active Mark Price stop price is invalid")
+    if not active_stop_qty.is_finite() or active_stop_qty < 0:
+        raise PositionManagementError("Active Mark Price stop quantity is invalid")
     if active_stop_qty != 0 and active_stop_qty < quantity:
         raise PositionManagementError("Active Mark Price stop does not cover the entire live position")
     current_mark = client.get_mark_price(symbol)
