@@ -2,7 +2,7 @@ import unittest
 from decimal import Decimal
 
 from toobit.leverage import tiers_from_risk_limits
-from toobit.sizing import calculate_position_plan, contract_quantity_rules
+from toobit.sizing import (calculate_position_plan, calculate_cost_aware_position_plan, contract_quantity_rules)
 
 
 class PositionSizingTests(unittest.TestCase):
@@ -44,6 +44,27 @@ class PositionSizingTests(unittest.TestCase):
         minimum, step = contract_quantity_rules(contract)
         self.assertEqual(minimum, Decimal("0.1"))
         self.assertEqual(step, Decimal("0.1"))
+
+    def test_cost_aware_plan_keeps_stop_and_reserves_inside_total_risk(self):
+        plan = calculate_cost_aware_position_plan(
+            symbol="TEST-SWAP-USDT",
+            risk_budget_usdt="0.25",
+            available_margin_usdt="100",
+            max_margin_fraction="0.5",
+            entry_price="100",
+            contract_multiplier="0.01",
+            quantity_step="1",
+            minimum_quantity="1",
+            leverage_tiers=self.tiers,
+            entry_fee_rate="0.0005",
+            exit_fee_rate="0.0005",
+            slippage_rate_per_leg="0.003",
+            funding_rate_per_period="0.0001",
+            funding_periods_reserved=3,
+        )
+        self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("0.25"))
+        self.assertGreater(plan.costs.total_reserved_costs_usdt, 0)
+        self.assertGreater(plan.position.quantity_contracts, 0)
 
     def test_invalid_margin_fraction_fails_closed(self):
         with self.assertRaises(ValueError):
