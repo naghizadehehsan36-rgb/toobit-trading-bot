@@ -26,6 +26,7 @@ from .leverage import select_max_leverage
 from .execution_guard import build_ioc_limit_plan
 from .risk import stop_price_from_entry
 from .position_state import create_position_state, save_position_state
+from .daily_risk import daily_loss_limit_hit, new_daily_state, update_daily_snapshot, utc_day_key
 
 
 class ToobitAPIError(RuntimeError):
@@ -690,6 +691,19 @@ class ToobitFuturesClient:
             raise ValueError("quantity_contracts must be finite and positive")
         if not risk.is_finite() or risk <= 0 or risk > Decimal("0.25"):
             raise ToobitAPIError("Planned all-in trade risk must be positive and <= 0.25 USDT")
+
+        # Recompute the account-wide UTC daily loss immediately before any
+        # opening-order preparation. Missing/partial account data fails closed.
+        risk_timestamp_ms = int(time.time() * 1000)
+        daily_snapshot = self.get_daily_risk_snapshot(timestamp_ms=risk_timestamp_ms)
+        daily_state = update_daily_snapshot(
+            new_daily_state(utc_day_key(risk_timestamp_ms)), **daily_snapshot
+        )
+        if daily_loss_limit_hit(daily_state, limit_usdt=Decimal("1.25")):
+            raise ToobitAPIError(
+                "Daily loss limit reached (1.25 USDT); new entries are blocked until next UTC day"
+            )
+
         contract = self.get_contract(symbol)
         if contract.get("quoteAsset") != "USDT" or contract.get("inverse") is True:
             raise ToobitAPIError("Only linear USDT-margined contracts are allowed")
