@@ -37,6 +37,7 @@ class MarketAnalysisTests(unittest.TestCase):
         rows = self.make_rows()
         server_time = rows[-1][0] + 300_000
         candles = parse_candles(rows, server_time_ms=server_time)
+        diagnostics = {"symbol_filter_rejections": {}, "direction_filter_rejections": {}}
         result = analyze_symbol(
             symbol="TEST-SWAP-USDT",
             candles=candles,
@@ -47,8 +48,11 @@ class MarketAnalysisTests(unittest.TestCase):
             book_time_ms=server_time,
             funding_rate="0",
             funding_period="8H",
+            diagnostics=diagnostics,
         )
         self.assertEqual(result, [])
+        self.assertEqual(diagnostics["direction_filter_rejections"]["LONG:no_12_candle_breakout"], 1)
+        self.assertEqual(diagnostics["direction_filter_rejections"]["SHORT:no_12_candle_breakout"], 1)
 
     def test_stale_order_book_is_rejected(self):
         rows = self.make_rows()
