@@ -26,7 +26,9 @@ class Candle:
     quote_volume: Decimal
 
 
-def parse_candles(rows: Iterable[list], *, server_time_ms: int) -> list[Candle]:
+def parse_candles(
+    rows: Iterable[list], *, server_time_ms: int, interval_ms: int = FIVE_MINUTES_MS
+) -> list[Candle]:
     """Validate exchange kline rows and retain only fully closed 5m bars."""
     parsed: list[Candle] = []
     seen: set[int] = set()
@@ -56,13 +58,15 @@ def parse_candles(rows: Iterable[list], *, server_time_ms: int) -> list[Candle]:
             raise ValueError("inconsistent kline high")
         if candle.low > min(candle.open, candle.close, candle.high):
             raise ValueError("inconsistent kline low")
-        if candle.open_time + FIVE_MINUTES_MS <= server_time_ms:
+        if candle.open_time % interval_ms != 0:
+            raise ValueError("candle open time is not aligned to its interval")
+        if candle.open_time + interval_ms <= server_time_ms:
             parsed.append(candle)
     parsed.sort(key=lambda candle: candle.open_time)
-    if any(b.open_time - a.open_time != FIVE_MINUTES_MS for a, b in zip(parsed, parsed[1:])):
-        raise ValueError("missing or irregular five-minute candles")
-    if parsed and server_time_ms - (parsed[-1].open_time + FIVE_MINUTES_MS) > FIVE_MINUTES_MS:
-        raise ValueError("five-minute candle series is stale")
+    if any(b.open_time - a.open_time != interval_ms for a, b in zip(parsed, parsed[1:])):
+        raise ValueError("missing or irregular candles")
+    if parsed and server_time_ms - (parsed[-1].open_time + interval_ms) > interval_ms:
+        raise ValueError("candle series is stale")
     return parsed
 
 
@@ -124,6 +128,8 @@ def analyze_symbol(
     funding_rate: Decimal | str | int | float | None = None,
     funding_period: str | None = None,
     minimum_score: Decimal | str = "75",
+    candles_15m: list[Candle] | None = None,
+    candles_1h: list[Candle] | None = None,
 ) -> list[dict]:
     """Return Long/Short candidates passing hard filters, with component scores.
 
@@ -154,8 +160,16 @@ def analyze_symbol(
         raise ValueError("missing or irregular five-minute candles")
 
     c5 = candles
-    c15 = _aggregate(c5, FIFTEEN_MINUTES_MS)
-    c1h = _aggregate(c5, ONE_HOUR_MS)
+    c15 = candles_15m if candles_15m is not None else _aggregate(c5, FIFTEEN_MINUTES_MS)
+    c1h = candles_1h if candles_1h is not None else _aggregate(c5, ONE_HOUR_MS)
+    for series, interval, label in (
+        (c15, FIFTEEN_MINUTES_MS, "15m"),
+        (c1h, ONE_HOUR_MS, "1h"),
+    ):
+        if any(row.open_time + interval > now for row in series):
+            raise ValueError(f"unclosed {label} candle supplied to analyzer")
+        if any(b.open_time - a.open_time != interval for a, b in zip(series, series[1:])):
+            raise ValueError(f"missing or irregular {label} candles")
     if len(c15) < 15 or len(c1h) < 50:
         raise ValueError("insufficient complete 15m/1h candles")
 
