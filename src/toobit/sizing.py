@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
-from typing import Iterable
+from typing import Iterable, Mapping, Any
 
 from .leverage import LeverageTier, select_max_leverage
 
@@ -96,3 +96,30 @@ def calculate_position_plan(
             stop_roi_percent=stop_roi,
         )
     raise ValueError("No position size satisfies the risk budget and current Toobit leverage tiers")
+
+def contract_quantity_rules(
+    contract: Mapping[str, Any],
+) -> tuple[Decimal, Decimal]:
+    """Return (minimum contracts, contract step) from Toobit contract metadata."""
+    try:
+        multiplier = dec(contract["contractMultiplier"], "contractMultiplier")
+        precision_step = dec(contract["minTradePrecision"], "minTradePrecision")
+        filters = contract["filters"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Contract metadata lacks quantity precision or filters") from exc
+    if multiplier <= 0 or precision_step <= 0 or not isinstance(filters, list):
+        raise ValueError("Invalid contract multiplier, precision, or filters")
+    lot = next((row for row in filters if isinstance(row, dict) and row.get("filterType") == "LOT_SIZE"), None)
+    if lot is None:
+        raise ValueError("LOT_SIZE filter missing; refusing to guess quantity rules")
+    min_underlying = dec(lot.get("minQty"), "LOT_SIZE.minQty")
+    step_underlying = dec(lot.get("stepSize"), "LOT_SIZE.stepSize")
+    if min_underlying <= 0 or step_underlying <= 0:
+        raise ValueError("LOT_SIZE minQty and stepSize must be positive")
+    minimum_contracts = min_underlying / multiplier
+    underlying_step_contracts = step_underlying / multiplier
+    larger = max(precision_step, underlying_step_contracts)
+    smaller = min(precision_step, underlying_step_contracts)
+    if larger % smaller != 0:
+        raise ValueError("Contract precision and LOT_SIZE step are incompatible")
+    return minimum_contracts, larger
