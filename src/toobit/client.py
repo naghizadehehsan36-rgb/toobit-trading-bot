@@ -88,6 +88,91 @@ class ToobitFuturesClient:
                 raise ToobitAPIError("Malformed futures balance row")
         return data
 
+    def get_futures_positions(self, symbol: str | None = None, side: str | None = None) -> list[dict[str, Any]]:
+        """Read current USDT-M positions; this endpoint does not place orders."""
+        params: dict[str, Any] = {}
+        if symbol is not None:
+            if not symbol.strip():
+                raise ValueError("symbol cannot be blank")
+            params["symbol"] = symbol
+        if side is not None:
+            normalized_side = side.upper()
+            if normalized_side not in {"LONG", "SHORT"}:
+                raise ValueError("side must be LONG or SHORT")
+            params["side"] = normalized_side
+        data = self._request("GET", "/api/v1/futures/positions", params, signed=True)
+        if not isinstance(data, list):
+            raise ToobitAPIError("Unexpected futures positions response: expected a list")
+        required = {"symbol", "side", "position", "available", "avgPrice", "leverage", "marginType"}
+        for row in data:
+            if not isinstance(row, dict) or not required.issubset(row):
+                raise ToobitAPIError("Malformed futures position row")
+            if row["side"] not in {"LONG", "SHORT"}:
+                raise ToobitAPIError("Unexpected position side in futures positions response")
+        return data
+
+    def set_position_stop_loss(
+        self,
+        symbol: str,
+        side: str,
+        stop_price: str | int | float,
+        *,
+        trigger_by: str = "MARK_PRICE",
+    ) -> dict[str, Any]:
+        """Set an exchange-side stop for an existing position.
+
+        This method changes a live position's protection. It deliberately
+        does not open/close positions. Callers must independently verify the
+        returned stop and the resulting open TP/SL order on the exchange.
+        """
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        normalized_side = side.upper() if isinstance(side, str) else ""
+        if normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("side must be LONG or SHORT")
+        normalized_trigger = trigger_by.upper()
+        if normalized_trigger != "MARK_PRICE":
+            raise ValueError("Only MARK_PRICE triggers are allowed by this bot")
+        try:
+            price = float(stop_price)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("stop_price must be a positive number") from exc
+        if not (price > 0 and price < float("inf")):
+            raise ValueError("stop_price must be a finite positive number")
+
+        positions = self.get_futures_positions(symbol=symbol, side=normalized_side)
+        matching = [
+            row for row in positions
+            if row.get("symbol") == symbol
+            and row.get("side") == normalized_side
+            and float(row.get("position", 0) or 0) > 0
+        ]
+        if len(matching) != 1:
+            raise ToobitAPIError(
+                f"Expected exactly one open {normalized_side} position for {symbol}; refusing to set stop"
+            )
+
+        result = self._request(
+            "POST",
+            "/api/v1/futures/position/trading-stop",
+            {
+                "symbol": symbol,
+                "side": normalized_side,
+                "stopLoss": str(stop_price),
+                "slTriggerBy": "MARK_PRICE",
+            },
+            signed=True,
+        )
+        if not isinstance(result, dict):
+            raise ToobitAPIError("Unexpected trading-stop response")
+        if result.get("symbol") != symbol or result.get("side") != normalized_side:
+            raise ToobitAPIError("Toobit response does not match the requested position")
+        if str(result.get("stopLoss", "")) != str(stop_price):
+            raise ToobitAPIError("Toobit did not confirm the requested stop-loss price")
+        if result.get("slTriggerBy") != "MARK_PRICE":
+            raise ToobitAPIError("Toobit did not confirm MARK_PRICE stop triggering")
+        return result
+
     def get_risk_limits(self, symbol: str) -> list[dict[str, Any]]:
         self.get_contract(symbol)
         data = self._request("GET", "/api/v1/futures/riskLimits", {"symbol": symbol})
