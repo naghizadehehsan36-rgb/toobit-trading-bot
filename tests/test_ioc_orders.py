@@ -80,6 +80,7 @@ class IocOrderClientTests(unittest.TestCase):
     def test_ioc_order_is_sent_and_fill_is_reconciled(self):
         with patch.object(self.client, "get_contract", return_value=self.contract), \
              patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 500)), \
+             patch.object(self.client, "get_account_leverage", return_value={"marginType": "ISOLATED"}), \
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
              patch.object(self.client, "get_open_algo_orders", return_value=[]), \
@@ -99,6 +100,7 @@ class IocOrderClientTests(unittest.TestCase):
     def test_ioc_partial_fill_is_reported_and_never_retried(self):
         with patch.object(self.client, "get_contract", return_value=self.contract), \
              patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 500)), \
+             patch.object(self.client, "get_account_leverage", return_value={"marginType": "ISOLATED"}), \
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
              patch.object(self.client, "get_open_algo_orders", return_value=[]), \
@@ -125,6 +127,7 @@ class IocOrderClientTests(unittest.TestCase):
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
     def test_slow_order_book_refused_before_submission(self):
         with patch.object(self.client, "get_contract", return_value=self.contract), \
+             patch.object(self.client, "get_account_leverage", return_value={"marginType": "ISOLATED"}), \
              patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 2001)), \
              patch.object(self.client, "_request_v2_json") as submit:
             with self.assertRaises(Exception):
