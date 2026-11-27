@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 from decimal import Decimal
 
 from .leverage import tiers_from_risk_limits
+from .sizing import calculate_position_plan, contract_quantity_rules
 
 
 class ToobitAPIError(RuntimeError):
@@ -116,6 +117,53 @@ class ToobitFuturesClient:
                 raise ToobitAPIError("Unexpected position side in futures positions response")
         return data
 
+    def get_mark_price(self, symbol: str) -> Decimal:
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        data = self._request("GET", "/quote/v1/markPrice", {"symbol": symbol})
+        if not isinstance(data, dict) or data.get("symbolId") != symbol or "price" not in data:
+            raise ToobitAPIError("Unexpected Mark Price response")
+        try:
+            price = Decimal(str(data["price"]))
+        except Exception as exc:
+            raise ToobitAPIError("Invalid Mark Price value") from exc
+        if not price.is_finite() or price <= 0:
+            raise ToobitAPIError("Mark Price must be finite and positive")
+        return price
+
+    def build_position_plan(
+        self,
+        symbol: str,
+        risk_budget_usdt: str | int | float,
+        *,
+        max_margin_fraction: str | int | float,
+    ):
+        """Build a read-only risk-sized plan from current Toobit market/account data."""
+        contract = self.get_contract(symbol)
+        mark_price = self.get_mark_price(symbol)
+        balances = self.get_futures_balance()
+        usdt_rows = [row for row in balances if row.get("coin") == "USDT"]
+        if len(usdt_rows) != 1 or "availableBalance" not in usdt_rows[0]:
+            raise ToobitAPIError("USDT available Futures balance missing or ambiguous")
+        try:
+            available = Decimal(str(usdt_rows[0]["availableBalance"]))
+            multiplier = Decimal(str(contract["contractMultiplier"]))
+            minimum_quantity, quantity_step = contract_quantity_rules(contract)
+            tiers = self.get_leverage_tiers(symbol, mark_price)
+            return calculate_position_plan(
+                symbol=symbol,
+                risk_budget_usdt=risk_budget_usdt,
+                available_margin_usdt=available,
+                max_margin_fraction=max_margin_fraction,
+                entry_price=mark_price,
+                contract_multiplier=multiplier,
+                quantity_step=quantity_step,
+                minimum_quantity=minimum_quantity,
+                leverage_tiers=tiers,
+            )
+        except (KeyError, ValueError, ArithmeticError) as exc:
+            raise ToobitAPIError(f"Cannot build a safe position plan for {symbol}: {exc}") from exc
+
     def get_leverage_tiers(self, symbol: str, mark_price: str | int | float):
         """Return current quote-notional leverage tiers for a linear contract."""
         contract = self.get_contract(symbol)
@@ -169,10 +217,10 @@ class ToobitFuturesClient:
         if normalized_trigger != "MARK_PRICE":
             raise ValueError("Only MARK_PRICE triggers are allowed by this bot")
         try:
-            price = float(stop_price)
-        except (TypeError, ValueError) as exc:
+            price = Decimal(str(stop_price))
+        except Exception as exc:
             raise ValueError("stop_price must be a positive number") from exc
-        if not (price > 0 and price < float("inf")):
+        if not price.is_finite() or price <= 0:
             raise ValueError("stop_price must be a finite positive number")
 
         positions = self.get_futures_positions(symbol=symbol, side=normalized_side)
@@ -206,7 +254,11 @@ class ToobitFuturesClient:
             raise ToobitAPIError("Unexpected trading-stop response")
         if result.get("symbol") != symbol or result.get("side") != normalized_side:
             raise ToobitAPIError("Toobit response does not match the requested position")
-        if str(result.get("stopLoss", "")) != str(stop_price):
+        try:
+            response_stop = Decimal(str(result.get("stopLoss", "")))
+        except Exception as exc:
+            raise ToobitAPIError("Toobit response has no valid stop-loss price") from exc
+        if response_stop != price:
             raise ToobitAPIError("Toobit response does not confirm the requested stop-loss price")
         if result.get("slTriggerBy") != "MARK_PRICE":
             raise ToobitAPIError("Toobit response does not confirm MARK_PRICE stop triggering")
