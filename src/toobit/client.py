@@ -549,8 +549,13 @@ class ToobitFuturesClient:
             if position.get("marginType") != "ISOLATED":
                 raise ToobitAPIError("Emergency IOC close refused: position is not ISOLATED")
             quantity = Decimal(str(position["position"]))
-            if not quantity.is_finite() or quantity <= 0:
+            available = Decimal(str(position["available"]))
+            if not quantity.is_finite() or quantity <= 0 or not available.is_finite():
                 raise ToobitAPIError("Invalid live close quantity")
+            if available != quantity:
+                raise ToobitAPIError(
+                    "Position has locked contracts or external pending orders; refusing close to avoid over-closing"
+                )
 
             active = [
                 row for row in self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
@@ -638,11 +643,30 @@ class ToobitFuturesClient:
                 f"Emergency IOC close incomplete; {remaining} contracts remain. "
                 "Protective Mark Price stop has intentionally been preserved."
             )
-        # Final recursive-free flat confirmation and stale-stop cleanup.
-        return self.close_position_with_ioc_and_preserve_stop(
-            symbol, normalized_side, allow_live_close=True,
-            max_attempts=1, timeout_seconds=max(1.0, timeout_seconds),
-        )
+        # Flat is confirmed; only now remove the obsolete fixed stop.
+        algo = self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
+        stops = [
+            row for row in algo if row.get("symbol") == symbol
+            and row.get("positionSide") == normalized_side
+            and row.get("stopOrderType") == "STOP_LOSS"
+            and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+            and row.get("status") == "ORDER_NEW"
+        ]
+        canceled = []
+        for stop in stops:
+            if not stop.get("orderId"):
+                raise ToobitAPIError("Flat position has a stop without orderId; manual cleanup required")
+            result = self._request(
+                "DELETE", "/api/v2/futures/algo-order",
+                {"orderId": stop["orderId"], "category": "USDT"}, signed=True,
+            )
+            if not isinstance(result, dict) or not isinstance(result.get("data"), dict):
+                raise ToobitAPIError("Unexpected algo-stop cancellation response after flat confirmation")
+            if result["data"].get("status") != "ORDER_CANCELED":
+                raise ToobitAPIError("Protective stop cancellation was not confirmed")
+            canceled.append(str(stop["orderId"]))
+        return {"closed": True, "symbol": symbol, "side": normalized_side,
+                "attempts": attempts, "canceledStops": canceled}
 
     def flash_close_position(
         self, symbol: str, side: str, *, timeout_seconds: float = 5.0
