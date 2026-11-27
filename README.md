@@ -1,28 +1,21 @@
 # Toobit Trading Bot
 
-A Python trading bot project for Toobit USDT-M perpetual futures.
+A Python bot foundation for Toobit USDT-M perpetual futures.
 
-## Leverage policy
+## Live leverage API integration
 
-- Determine leverage independently for each futures contract.
-- Refresh the contract current leverage/position-risk brackets from Toobit before sizing or opening a position.
-- Select the maximum leverage tier that applies to the proposed position notional, not a hard-coded coin-wide number.
-- If current tier data is missing, stale, overlapping, or does not cover the proposed notional, fail closed and do not place the order.
-- Confirm the leverage change through the exchange response before any order is submitted.
-- Re-check the tier whenever position notional changes; exchange limits can change over time.
+- `GET /api/v1/exchangeInfo`: validates the contract and its current trading status.
+- `GET /api/v1/futures/riskLimits?symbol=...`: reads current per-contract risk tiers and `maxLeverage` values.
+- `POST /api/v2/futures/leverage`: sets leverage for one contract using a signed HMAC-SHA256 request.
+- The client checks Toobit response fields before reporting that leverage was changed.
+- Missing or malformed risk-tier data fails closed; the client never invents a leverage value.
+- `set_max_leverage(symbol)` selects the highest `maxLeverage` in the live risk-tier response for that contract.
 
-The initial leverage selector is an isolated, testable component. It expects the exchange adapter to normalize live Toobit tier data into LeverageTier records. It does not guess tier limits or submit orders.
+**Important:** Toobit risk limits are tiered. The highest leverage shown for a contract is not necessarily available at every position size. Larger exposure can require a lower leverage tier or cause an order to be rejected. The current client configures the contract-level maximum only; position-size-aware tier selection and order sizing must be completed before live order execution.
 
-## Risk and live-trading safeguards
+## Credentials
 
-This project is intended for real Futures testing with very small amounts, as requested. Live order execution must remain disabled until the API adapter, tier retrieval, sizing, stop-loss handling, and risk limits have been tested.
-
-- Use Isolated margin where supported.
-- Never enable withdrawals on the API key.
-- Keep API credentials in environment variables; never commit keys or .env files.
-- Enforce a maximum loss per trade and per day independently of leverage.
-- Reject an order if stop-loss or risk checks fail.
-- Start with the smallest permitted order size. High leverage can cause rapid liquidation and does not reduce the underlying position risk.
+Set `TOOBIT_API_KEY` and `TOOBIT_API_SECRET` as environment variables. Never put credentials in source code, chat, or GitHub. Create a key with Futures trading permission only and withdrawals disabled. The leverage endpoint changes account configuration but this client does not submit orders.
 
 ## Tests
 
@@ -31,3 +24,7 @@ Run from the repository root:
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
+
+## Live trading status
+
+Order placement is not implemented in this integration. Do not treat successful leverage configuration as readiness for live trading. Risk sizing, isolated-margin configuration, stop-loss coverage, and execution safeguards are still required.
