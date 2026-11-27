@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: toobit-read-only-market-scan
@@ -25,7 +26,33 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Find previous Open Interest history artifact
+        id: previous_oi
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/find_previous_oi_artifact.py
+
+      - name: Restore Open Interest history
+        if: steps.previous_oi.outputs.run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: oi-history
+          path: .state
+          run-id: ${{ steps.previous_oi.outputs.run_id }}
+          github-token: ${{ github.token }}
+        continue-on-error: true
+
       - name: Run read-only Toobit market scan
         env:
           PYTHONPATH: src
+          TOOBIT_OI_STATE_PATH: .state/open_interest.json
         run: python -m toobit.scan
+
+      - name: Save Open Interest history
+        if: always() && hashFiles('.state/open_interest.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: oi-history
+          path: .state/open_interest.json
+          retention-days: 1
+          if-no-files-found: error
