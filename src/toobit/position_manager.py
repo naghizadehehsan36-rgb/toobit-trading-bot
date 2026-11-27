@@ -97,13 +97,17 @@ def manage_position_once(
     try:
         quantity = Decimal(str(position["position"]))
         entry = Decimal(str(position["avgPrice"]))
-        leverage = Decimal(str(position["leverage"]))
+        position_value = Decimal(str(position["positionValue"]))
         margin = Decimal(str(position["margin"]))
         unrealized = Decimal(str(position["unrealizedPnL"]))
-        if any(not value.is_finite() for value in (quantity, entry, leverage, margin, unrealized)):
+        if any(not value.is_finite() for value in (quantity, entry, position_value, margin, unrealized)):
             raise ValueError("non-finite position metric")
-        if quantity <= 0 or entry <= 0 or leverage < 1 or margin <= 0:
+        if quantity <= 0 or entry <= 0 or position_value <= 0 or margin <= 0:
             raise ValueError("non-positive position metric")
+        # Use actual allocated isolated margin, not configured nominal leverage.
+        effective_leverage = position_value / margin
+        if not effective_leverage.is_finite() or effective_leverage < 1:
+            raise ValueError("invalid effective leverage derived from position value / margin")
     except (KeyError, ValueError, ArithmeticError) as exc:
         raise PositionManagementError(f"Position ROI inputs are incomplete or invalid: {exc}") from exc
 
@@ -122,7 +126,7 @@ def manage_position_once(
         tick = Decimal(str(price_filters[0].get("tickSize", "0")))
         if not tick.is_finite() or tick <= 0:
             raise PositionManagementError("Invalid PRICE_FILTER tick size")
-        raw_stop = stop_price_from_entry(entry, leverage, side, updated["stop_roi_percent"])
+        raw_stop = stop_price_from_entry(entry, effective_leverage, side, updated["stop_roi_percent"])
         rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
         stop_price = (raw_stop / tick).to_integral_value(rounding=rounding) * tick
         mark = client.get_mark_price(symbol)
