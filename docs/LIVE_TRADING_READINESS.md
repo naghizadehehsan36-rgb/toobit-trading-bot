@@ -37,3 +37,22 @@ The market scanner remains **READ_ONLY**. It must not submit entry orders. A gua
 ## Safety rule
 
 Until every blocker above is resolved and verified, keep the bot in READ_ONLY mode. Missing, stale, ambiguous, or inconsistent data must reject an entry rather than be estimated.
+
+## Position manager and daily-loss guard (implemented, not live-validated)
+
+- `src/toobit/position_manager.py` reconciles the single isolated exchange position, computes margin ROI from Toobit's `unrealizedPnL / margin`, advances the persisted peak only upward, and amends the exchange-side stop only when the next 64-percentage-point ROI milestone is reached.
+- Stop prices are rounded conservatively to the current tick size, checked against current Mark Price, submitted with `MARK_PRICE`, and accepted only after the existing stop read-back verifies full-position coverage.
+- The position manager persists daily account PnL/fees/funding state in UTC and blocks new entries when net daily loss reaches 1.25 USDT.
+- `place_ioc_limit_order` independently refreshes the account-wide daily risk snapshot immediately before entry preparation and rejects new entries at the daily threshold. Missing or partial account history fails closed.
+- On a daily-loss breach, the manager preserves the existing protective stop and reports that a controlled close is required. It deliberately does not call Toobit's flashClose because that endpoint cancels pending position orders before market-closing; using it here could remove the stop before closure is confirmed. A stop-preserving reduce-only close workflow remains a blocker.
+- The manager requires a valid persisted position state. If state is missing, mismatched, or exchange data is incomplete, it refuses to alter the stop and requires manual reconciliation.
+
+## Remaining blockers
+
+1. Implement and test a stop-preserving reduce-only close workflow for daily-loss breach and emergency recovery.
+2. Add a scheduled runner/heartbeat that calls `manage_position_once` reliably while a position is open, with restart recovery and alerting.
+3. Validate stop replacement semantics, exact coverage, partial fills, and close-order behavior against a controlled exchange account before enabling live execution.
+4. Run the complete GitHub Actions unit-test workflow and inspect its logs; repository writes alone do not establish that tests pass.
+5. Resolve remaining Funding horizon and risk-tier quantity-unit validation before any live enablement.
+
+Live entry remains disabled by default. No real order was submitted during these changes.
