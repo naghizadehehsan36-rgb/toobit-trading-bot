@@ -61,3 +61,25 @@ Live entry remains disabled by default. No real order was submitted during these
 ### Implementation refinement — actual margin ROI and stop monotonicity
 
 The initial and trailing stop-price conversions now use effective leverage derived from the exchange's live `positionValue / margin` fields. This keeps the ROI-to-price conversion aligned with allocated isolated margin rather than assuming the configured leverage is always the actual margin ratio. Before amending a trailing stop, the manager also requires exactly one active Mark Price stop and refuses to replace a more protective existing stop with a looser one.
+
+
+## Emergency close and scheduled position manager (implemented, not live-validated)
+
+- Daily-loss breach now invokes `close_position_with_ioc_and_preserve_stop`: it uses documented V1 close-side semantics (`SELL_CLOSE` for LONG, `BUY_CLOSE` for SHORT), a marketable LIMIT + IOC order, a 0.30% price cap, fresh depth, and the exchange's actual available quantity.
+- The close routine requires exactly one active full-coverage Mark Price stop before each IOC attempt. It does not cancel that stop while any position remains. It only cancels the obsolete stop after the exchange confirms the position is flat, and verifies cancellation.
+- If the IOC partially fills or cannot be reconciled after an ambiguous timeout, the routine fails closed and leaves the protective stop in place. It does not blindly retry an ambiguous request.
+- The position manager now checks the stop's existence, trigger source, and full-position coverage every cycle; persists every new Peak ROI (not only 64-point milestones); and repairs an exchange stop that is looser than the stop implied by persisted ROI state. Stop trigger rounding is toward tighter protection.
+- Added `.github/workflows/toobit-position-manager.yml`, a serialized five-minute manager heartbeat with artifact-based state restoration. It is skipped unless both repository variables `TOOBIT_POSITION_MANAGER_ENABLED` and `TOOBIT_LIVE_TRADING_ENABLED` are exactly `true`.
+- The workflow requires repository Actions secrets `TOOBIT_API_KEY` and `TOOBIT_API_SECRET`. Do not put credentials in code, logs, workflow YAML, or chat. The variables and secrets have not been inspected or configured from this integration.
+- Added `scripts/manage_position_once.py`, `scripts/find_previous_position_artifact.py`, and `tests/test_emergency_close.py`.
+- Added `.github/workflows/toobit-tests.yml` to run the full standard-library unittest suite on pushes and pull requests.
+
+## Live-trading blockers that remain
+
+1. The scanner remains READ_ONLY and is not wired to an automated signal-to-sizing-to-entry-to-protection execution pipeline. No workflow in this repository currently sends an entry order from a detected signal.
+2. The cost-aware sizing, live commission/funding horizon assumptions, and risk-tier quantity-unit validation have not been fully integrated and exchange-validated end-to-end.
+3. The new emergency-close, manager heartbeat, artifact restore, and all unit tests have not yet been observed passing in GitHub Actions.
+4. GitHub Actions cron is not a guaranteed real-time process. Exchange-side Mark Price stop remains the primary protection; the five-minute manager is only a supervisory layer.
+5. Toobit has no dedicated external Futures testnet. Live mutation behavior must be verified with a deliberately tiny, explicitly approved account test after all CI and configuration checks.
+
+Live entry remains disabled by default. The position-manager workflow is opt-in and skipped unless both repository variables are explicitly enabled. No live order has been submitted by these changes.
