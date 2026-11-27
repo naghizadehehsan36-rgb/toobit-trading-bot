@@ -115,13 +115,24 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
 
             # A bulk book snapshot goes stale during a long multi-symbol scan.
             # Fetch each symbol's depth after its klines, immediately before use.
+            depth_request_started = time.monotonic()
             book = market.depth(symbol, limit=5)
+            depth_request_elapsed_ms = (time.monotonic() - depth_request_started) * 1000
+            if depth_request_elapsed_ms > 2_000:
+                raise ValueError("order-book snapshot request took more than 2 seconds")
             if not book["b"] or not book["a"]:
                 raise ValueError("empty order book")
-            book_time = int(book["t"])
+            # Toobit documents depth.t as the last matching time, not the time
+            # the snapshot was generated. An unchanged but freshly fetched book
+            # can therefore have an old t. Freshness is measured by request
+            # round-trip time; keep t only as source metadata, never as snapshot age.
+            book_matching_time_ms = int(book["t"])
+            if book_matching_time_ms <= 0:
+                raise ValueError("invalid order-book matching timestamp")
             bid = _decimal(book["b"][0][0], "best bid")
             ask = _decimal(book["a"][0][0], "best ask")
             symbol_server_time = int(time.time() * 1000) + clock_offset_ms
+            book_time = symbol_server_time
 
             candles5 = parse_candles(rows5, server_time_ms=symbol_server_time)
             candles15 = parse_candles(
