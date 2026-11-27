@@ -1,0 +1,55 @@
+import unittest
+from decimal import Decimal
+
+from toobit.leverage import tiers_from_risk_limits
+from toobit.sizing import calculate_position_plan
+
+
+class PositionSizingTests(unittest.TestCase):
+    def setUp(self):
+        self.raw = [
+            {"level": 1, "quantity": "100", "maxLeverage": 50},
+            {"level": 2, "quantity": "500", "maxLeverage": 20},
+            {"level": 3, "quantity": "1000", "maxLeverage": 10},
+        ]
+        self.tiers = tiers_from_risk_limits(self.raw, "0.01", "100")
+
+    def test_risk_tier_quantity_converts_to_quote_notional(self):
+        self.assertEqual(self.tiers[0].max_notional, Decimal("100"))
+        self.assertEqual(self.tiers[1].max_notional, Decimal("500"))
+
+    def test_size_obeys_risk_margin_and_tier_caps(self):
+        plan = calculate_position_plan(
+            symbol="TEST-SWAP-USDT",
+            risk_budget_usdt="10",
+            available_margin_usdt="100",
+            max_margin_fraction="0.5",
+            entry_price="100",
+            contract_multiplier="0.01",
+            quantity_step="1",
+            minimum_quantity="1",
+            leverage_tiers=self.tiers,
+        )
+        self.assertLessEqual(plan.planned_stop_loss_usdt, Decimal("10"))
+        self.assertLessEqual(plan.margin_usdt, Decimal("50"))
+        self.assertLessEqual(plan.leverage, 50)
+        self.assertGreater(plan.quantity_contracts, 0)
+
+    def test_invalid_margin_fraction_fails_closed(self):
+        with self.assertRaises(ValueError):
+            calculate_position_plan(
+                symbol="TEST", risk_budget_usdt="10", available_margin_usdt="100",
+                max_margin_fraction="1.2", entry_price="100", contract_multiplier="1",
+                quantity_step="1", minimum_quantity="1", leverage_tiers=self.tiers,
+            )
+
+    def test_risk_limit_tiers_must_increase(self):
+        with self.assertRaises(ValueError):
+            tiers_from_risk_limits([
+                {"quantity": "100", "maxLeverage": 50},
+                {"quantity": "90", "maxLeverage": 20},
+            ], "0.01", "100")
+
+
+if __name__ == "__main__":
+    unittest.main()
