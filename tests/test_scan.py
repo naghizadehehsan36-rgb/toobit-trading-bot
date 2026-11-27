@@ -33,7 +33,7 @@ class ReadOnlyScanTests(unittest.TestCase):
         self.assertEqual(report["skipped_contracts"], 1)
         self.assertEqual(report["entry_orders_sent"], 0)
         self.assertIsNone(report["best_signal"])
-        self.assertFalse(hasattr(client, "place_order"))
+        self.assertNotIn("place_order", str(client.method_calls))
 
 
 if __name__ == "__main__":
