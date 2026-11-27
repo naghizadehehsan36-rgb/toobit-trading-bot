@@ -6,6 +6,7 @@ This module deliberately contains no order-placement or account-mutation calls.
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections import Counter
 from decimal import Decimal
@@ -14,6 +15,7 @@ from typing import Any
 from .client import ToobitFuturesClient, ToobitAPIError
 from .market_analysis import analyze_symbol, parse_candles
 from .market_data import ToobitMarketData
+from .oi_history import add_sample, load_history, percentage_change, save_history
 
 
 def _decimal(value: Any, field: str) -> Decimal:
@@ -86,6 +88,39 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             universe_exclusions["invalid_24h_quote_volume"] += 1
             continue
     universe.sort(key=lambda item: item[1], reverse=True)
+
+    # OI is auxiliary only. Sample a bounded liquid subset to avoid hundreds
+    # of extra REST calls per scan; missing history never blocks price signals.
+    oi_state_path = os.environ.get("TOOBIT_OI_STATE_PATH", ".state/open_interest.json")
+    oi_history = load_history(oi_state_path)
+    oi_observations: dict[str, dict] = {}
+    oi_sample_failures = 0
+    for symbol, _turnover in universe[:20]:
+        try:
+            oi_row = market.open_interest(symbol)
+            oi_size = _decimal(oi_row["size"], "open interest size")
+            oi_sample_time_ms = int(time.time() * 1000) + clock_offset_ms
+            change_5m = percentage_change(
+                oi_history, symbol=symbol, current_size=oi_size,
+                now_ms=oi_sample_time_ms, window="5m",
+            )
+            change_15m = percentage_change(
+                oi_history, symbol=symbol, current_size=oi_size,
+                now_ms=oi_sample_time_ms, window="15m",
+            )
+            oi_history = add_sample(
+                oi_history, symbol=symbol, size=oi_size,
+                timestamp_ms=oi_sample_time_ms, now_ms=oi_sample_time_ms,
+            )
+            oi_observations[symbol] = {
+                "sampled": True,
+                "size": oi_size,
+                "change_5m_pct": change_5m,
+                "change_15m_pct": change_15m,
+            }
+        except (ValueError, ToobitAPIError, KeyError, TypeError):
+            oi_sample_failures += 1
+    save_history(oi_state_path, oi_history)
 
     candidates: list[dict] = []
     symbol_rejections: Counter[str] = Counter()
@@ -167,6 +202,10 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             for candidate in found:
                 candidate["volume_24h_usdt"] = turnover
                 candidate["depth_check_pending"] = True
+                candidate["open_interest"] = oi_observations.get(
+                    symbol,
+                    {"sampled": False, "change_5m_pct": None, "change_15m_pct": None},
+                )
                 candidates.append(candidate)
         except (ValueError, ToobitAPIError, KeyError, TypeError) as exc:
             failures += 1
@@ -210,7 +249,19 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
         "best_signal": all_ranked[0] if all_ranked else None,
         "entry_orders_sent": 0,
         "depth_check_pending": True,
-        "note": "Watchlist only. Order-size depth, full execution safeguards, and live trading are not enabled.",
+        "open_interest_diagnostics": {
+            "sampled_symbols": len(oi_observations),
+            "sample_failures": oi_sample_failures,
+            "symbols_with_5m_delta": sum(
+                1 for row in oi_observations.values() if row["change_5m_pct"] is not None
+            ),
+            "symbols_with_15m_delta": sum(
+                1 for row in oi_observations.values() if row["change_15m_pct"] is not None
+            ),
+            "ranking_effect": "NONE_PENDING_CALIBRATION",
+            "sampling_limit_per_scan": 20,
+        },
+        "note": "Watchlist only. OI is sampled for up to 20 liquid symbols and is informational only; order-size depth, full execution safeguards, and live trading are not enabled.",
     }
     return _json_safe(report)
 
