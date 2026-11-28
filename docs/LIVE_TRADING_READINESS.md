@@ -83,3 +83,15 @@ The initial and trailing stop-price conversions now use effective leverage deriv
 5. Toobit has no dedicated external Futures testnet. Live mutation behavior must be verified with a deliberately tiny, explicitly approved account test after all CI and configuration checks.
 
 Live entry remains disabled by default. The position-manager workflow is opt-in and skipped unless both repository variables are explicitly enabled. No live order has been submitted by these changes.
+
+
+## Signal-to-entry pipeline (gated, not enabled)
+
+- Added `scripts/run_entry_cycle.py` and `.github/workflows/toobit-auto-entry.yml`.
+- The cycle runs the existing validated market scan, selects only its single highest-ranked candidate, checks signal age and the account-wide one-position rule, obtains current contract rules, isolated Futures balance, leverage tiers, actual account taker fees, and the current Funding rate/period.
+- It computes a cost-aware position plan against the 0.25 USDT planned-loss budget, including both fee legs, 0.30% slippage reserve per leg, and three current Funding periods.
+- In explicitly enabled mode it configures/read-backs plan leverage, then invokes the existing IOC entry-and-protection wrapper. That wrapper reconciles actual fill and installs/read-backs a full-position Mark Price stop.
+- Workflow is scheduled every five minutes and can be manually dispatched. It is **preview-only by default**; it only attempts live execution when both repository variables `TOOBIT_AUTO_ENTRY_ENABLED` and `TOOBIT_LIVE_TRADING_ENABLED` are exactly `true`. API credentials are supplied only through Actions secrets.
+- Added gated-entry tests: disabled gates never call leverage configuration or entry; no signal never calls execution.
+
+**Still not approved for unattended live use:** Funding reserve is finite (3 periods), exchange risk-tier quantity units require live confirmation, actual exchange entry/stop behavior has not been validated with a tiny controlled trade, and GitHub Actions scheduled runs are not a real-time execution service. Keep both repository variables unset/false until these validation steps and explicit live-entry approval are completed.
