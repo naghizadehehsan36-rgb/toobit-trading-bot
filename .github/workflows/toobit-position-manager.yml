@@ -10,7 +10,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: toobit-position-manager
+  group: toobit-account-state
   cancel-in-progress: false
 
 jobs:
