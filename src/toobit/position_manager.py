@@ -30,7 +30,7 @@ def manage_position_once(
     position_state_path: str | os.PathLike[str] | None = None,
     daily_state_path: str | os.PathLike[str] | None = None,
     timestamp_ms: int | None = None,
-    daily_loss_limit_usdt: str | Decimal = "1.25",
+    daily_loss_limit_usdt: str | Decimal = "6.00",
 ) -> dict[str, Any]:
     """Reconcile one isolated position, advance its stop, and evaluate daily loss.
 

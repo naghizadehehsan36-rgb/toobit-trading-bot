@@ -70,7 +70,7 @@ class PositionManagerTests(unittest.TestCase):
     def test_daily_limit_blocks_new_entries_and_does_not_cancel_protective_stop(self):
         self._seed_state()
         self.client.get_daily_risk_snapshot.return_value = {
-            "realized_pnl_usdt": Decimal("-1.3"),
+            "realized_pnl_usdt": Decimal("-6.0"),
             "unrealized_pnl_usdt": Decimal("0"),
             "fees_usdt": Decimal("0"),
             "funding_paid_usdt": Decimal("0"),
