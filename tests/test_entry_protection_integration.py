@@ -105,7 +105,7 @@ class EntryProtectionIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch.dict(os.environ, {
                  "TOOBIT_LIVE_TRADING_ENABLED": "true",
-                 "TOOBIT_POSITION_STATE_PATH": str(Path(directory) / "position.json",
+                 "TOOBIT_POSITION_STATE_PATH": str(Path(directory) / "position.json"),
              }), \
              patch.object(self.client, "place_ioc_limit_order", return_value=entry_response) as entry, \
              patch.object(self.client, "get_futures_positions", return_value=[position]), \
