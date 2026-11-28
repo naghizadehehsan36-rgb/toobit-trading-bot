@@ -88,7 +88,7 @@ class IocOrderClientTests(unittest.TestCase):
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
              patch.object(self.client, "get_open_algo_orders", return_value=[]), \
-             patch.object(self.client, "_request_v2_json", return_value={}) as submit, \
+             patch.object(self.client, "_request", return_value={}) as submit, \
              patch.object(self.client, "get_regular_order", side_effect=self._mock_order_lookup):
             result = self.client.place_ioc_limit_order(
                 symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
@@ -112,7 +112,7 @@ class IocOrderClientTests(unittest.TestCase):
              patch.object(self.client, "get_futures_positions", return_value=[]), \
              patch.object(self.client, "get_open_regular_orders", return_value=[]), \
              patch.object(self.client, "get_open_algo_orders", return_value=[]), \
-             patch.object(self.client, "_request_v2_json", return_value={}) as submit, \
+             patch.object(self.client, "_request", return_value={}) as submit, \
              patch.object(self.client, "get_regular_order", side_effect=self._mock_partial_order_lookup):
             result = self.client.place_ioc_limit_order(
                 symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
@@ -124,7 +124,7 @@ class IocOrderClientTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "false"})
     def test_live_gate_closed_without_submitting(self):
-        with patch.object(self.client, "_request_v2_json") as submit:
+        with patch.object(self.client, "_request") as submit:
             with self.assertRaises(Exception):
                 self.client.place_ioc_limit_order(
                     symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
@@ -137,7 +137,7 @@ class IocOrderClientTests(unittest.TestCase):
         with patch.object(self.client, "get_daily_risk_snapshot", return_value={
             "realized_pnl_usdt": Decimal("-1.25"), "unrealized_pnl_usdt": Decimal("0"),
             "fees_usdt": Decimal("0"), "funding_paid_usdt": Decimal("0"),
-        }), patch.object(self.client, "_request_v2_json") as submit:
+        }), patch.object(self.client, "_request") as submit:
             with self.assertRaises(Exception):
                 self.client.place_ioc_limit_order(
                     symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
@@ -160,7 +160,7 @@ class IocOrderClientTests(unittest.TestCase):
              patch.object(self.client, "get_open_algo_orders", side_effect=[
                  [], [{"symbol": "ETH-SWAP-USDT", "positionSide": "LONG"}]
              ]), \
-             patch.object(self.client, "_request_v2_json", return_value={}) as submit, \
+             patch.object(self.client, "_request", return_value={}) as submit, \
              patch.object(self.client, "get_regular_order", side_effect=self._mock_order_lookup):
             result = self.client.place_ioc_limit_order(
                 symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
@@ -183,7 +183,7 @@ class IocOrderClientTests(unittest.TestCase):
              patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 500)), \
              patch.object(self.client, "get_account_leverage", return_value={"marginType": "ISOLATED"}), \
              patch.object(self.client, "get_futures_positions", return_value=existing), \
-             patch.object(self.client, "_request_v2_json") as submit:
+             patch.object(self.client, "_request") as submit:
             with self.assertRaises(Exception):
                 self.client.place_ioc_limit_order(
                     symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
@@ -200,7 +200,7 @@ class IocOrderClientTests(unittest.TestCase):
              patch.object(self.client, "get_contract", return_value=self.contract), \
              patch.object(self.client, "get_account_leverage", return_value={"marginType": "ISOLATED"}), \
              patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 2001)), \
-             patch.object(self.client, "_request_v2_json") as submit:
+             patch.object(self.client, "_request") as submit:
             with self.assertRaises(Exception):
                 self.client.place_ioc_limit_order(
                     symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
