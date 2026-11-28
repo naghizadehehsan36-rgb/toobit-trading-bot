@@ -230,31 +230,12 @@ def manage_position_once(
             "protective_stop_preserved": True,
         }
 
-        if limit_hit:
-            emergency_close = client.close_position_with_ioc_and_preserve_stop(
-                symbol, side, allow_live_close=True,
-            )
-            if emergency_close.get("closed") is not True:
-                raise PositionManagementError(
-                    f"Daily loss threshold reached but close of {key} was not confirmed; keep its protective stop active"
-                )
-            remaining = [
-                row for row in client.get_futures_positions(symbol=symbol, side=side)
-                if row.get("symbol") == symbol and row.get("side") == side
-                and Decimal(str(row.get("position", "0"))) > 0
-            ]
-            if remaining:
-                raise PositionManagementError(
-                    f"Emergency close reported success but exchange still shows {key} open"
-                )
-            working_states.pop(key, None)
-            save_position_states(state_path, working_states)
-            item["emergency_close"] = emergency_close
-            item["position_open"] = False
-            item["protective_stop_canceled_after_flat"] = True
-        else:
-            item["position_open"] = True
+        # The daily loss lock is an entry gate, not an automatic liquidation
+        # instruction. Keep each existing exchange-side stop active and continue
+        # trailing management; report the lock to the entry workflow.
+        item["position_open"] = True
         managed.append(item)
+
 
     if limit_hit:
         refreshed = client.get_daily_risk_snapshot(timestamp_ms=int(time.time() * 1000))
@@ -268,7 +249,7 @@ def manage_position_once(
         "daily_net_pnl_usdt": daily_net_pnl(daily),
         "daily_loss_limit_hit": limit_hit,
         "new_entries_allowed": not limit_hit,
-        "controlled_close_required": limit_hit,
+        "controlled_close_required": False,
     }
     # Keep the former one-position response fields for existing consumers.
     if len(managed) == 1:
