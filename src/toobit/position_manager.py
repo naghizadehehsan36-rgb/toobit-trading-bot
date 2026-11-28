@@ -35,8 +35,8 @@ def manage_position_once(
     """Reconcile and independently manage up to two open isolated positions.
 
     Each position has its own persisted peak ROI and stop milestone. The daily
-    account loss lock remains account-wide and closes each open position through
-    the stop-preserving IOC close path when the threshold is reached.
+    account loss lock remains account-wide and blocks new entries; it does not
+    automatically liquidate existing positions or cancel their protective stops.
     """
     now_ms = int(timestamp_ms if timestamp_ms is not None else time.time() * 1000)
     if now_ms <= 0:
