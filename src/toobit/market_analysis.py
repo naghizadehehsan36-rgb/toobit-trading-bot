@@ -128,7 +128,7 @@ def analyze_symbol(
     book_time_ms: int,
     funding_rate: Decimal | str | int | float | None = None,
     funding_period: str | None = None,
-    minimum_score: Decimal | str = "75",
+    minimum_score: Decimal | str = "65",
     candles_15m: list[Candle] | None = None,
     candles_1h: list[Candle] | None = None,
     diagnostics: MutableMapping[str, Counter[str]] | None = None,
@@ -182,11 +182,11 @@ def analyze_symbol(
         raise ValueError("insufficient complete 15m/1h candles")
 
     last5 = c5[-1]
-    prior12 = c5[-13:-1]
+    prior9 = c5[-10:-1]
     atr5 = _atr(c5[:-1])
     atr15 = _atr(c15[:-1])
-    min5 = max(D("0.8"), atr5 / last5.close * D("100"))
-    min15 = max(D("1.5"), atr15 / c15[-1].close * D("100"))
+    min5 = max(D("0.6"), atr5 / last5.close * D("100"))
+    min15 = max(D("1.0"), atr15 / c15[-1].close * D("100"))
     move5 = (last5.close / c5[-2].close - D("1")) * D("100")
     move15 = (c15[-1].close / c15[-2].close - D("1")) * D("100")
     volume_mean = sum((c.quote_volume for c in c5[-21:-1]), D("0")) / D("20")
@@ -204,14 +204,14 @@ def analyze_symbol(
 
     candidates = []
     directions = []
-    if last5.close > max(c.high for c in prior12):
+    if last5.close > max(c.high for c in prior9):
         directions.append("LONG")
-    if last5.close < min(c.low for c in prior12):
+    if last5.close < min(c.low for c in prior9):
         directions.append("SHORT")
     if "LONG" not in directions:
-        reject("direction_filter_rejections", "LONG:no_12_candle_breakout")
+        reject("direction_filter_rejections", "LONG:no_9_candle_breakout")
     if "SHORT" not in directions:
-        reject("direction_filter_rejections", "SHORT:no_12_candle_breakout")
+        reject("direction_filter_rejections", "SHORT:no_9_candle_breakout")
 
     for side in directions:
         sign = D("1") if side == "LONG" else D("-1")
@@ -221,13 +221,13 @@ def analyze_symbol(
         if move15 * sign < min15:
             reject("direction_filter_rejections", f"{side}:15m_move_below_threshold")
             continue
-        if volume_ratio < D("2"):
-            reject("direction_filter_rejections", f"{side}:5m_volume_below_2x_average")
+        if volume_ratio < D("1.5"):
+            reject("direction_filter_rejections", f"{side}:5m_volume_below_1.5x_average")
             continue
-        if side == "LONG" and not (ema20 > ema50 and trend1h >= D("0.5")):
+        if side == "LONG" and not (ema20 > ema50 and trend1h >= D("0.3")):
             reject("direction_filter_rejections", "LONG:1h_trend_or_ema_not_bullish")
             continue
-        if side == "SHORT" and not (ema20 < ema50 and trend1h <= D("-0.5")):
+        if side == "SHORT" and not (ema20 < ema50 and trend1h <= D("-0.3")):
             reject("direction_filter_rejections", "SHORT:1h_trend_or_ema_not_bearish")
             continue
         if funding_rate is not None:
@@ -242,7 +242,7 @@ def analyze_symbol(
             if side == "SHORT" and rate < D("-0.001"):
                 reject("direction_filter_rejections", "SHORT:extreme_negative_funding")
                 continue
-        breakout = max(c.high for c in prior12) if side == "LONG" else min(c.low for c in prior12)
+        breakout = max(c.high for c in prior9) if side == "LONG" else min(c.low for c in prior9)
         executable = ask if side == "LONG" else bid
         if abs(executable - breakout) > D("1.5") * atr5:
             reject("direction_filter_rejections", f"{side}:executable_price_more_than_1.5_atr_from_breakout")
