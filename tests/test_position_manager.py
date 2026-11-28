@@ -30,7 +30,7 @@ class PositionManagerTests(unittest.TestCase):
         self.client.get_contract.return_value = {
             "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1"}]
         }
-        self.client.get_mark_price.return_value = Decimal("110")
+        self.client.get_mark_price.side_effect = lambda symbol: Decimal("110") if symbol == "BTC-SWAP-USDT" else Decimal("113")
         self.client.set_position_stop_loss.return_value = {"verified": True}
         self.client.get_open_algo_orders.side_effect = lambda symbol, stop_category: [{
             "symbol": symbol, "positionSide": "LONG",
