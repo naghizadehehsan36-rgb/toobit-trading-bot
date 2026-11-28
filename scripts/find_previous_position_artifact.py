@@ -29,21 +29,21 @@ def main() -> int:
         raise SystemExit(f"Cannot locate previous position state; fail closed: {exc}")
 
     current = os.environ.get("GITHUB_RUN_ID", "")
-    all_items = [item for item in unified + legacy
-                 if str((item.get("workflow_run") or {}).get("id", "")) != current]
     manager_unified = [item for item in unified
                        if "position manager" in str((item.get("workflow_run") or {}).get("name", "")).lower()
                        and str((item.get("workflow_run") or {}).get("id", "")) != current]
-    # Migrate safely: until the manager has produced a unified bot-state artifact,
-    # use its legacy position-state artifact rather than an entry-only snapshot.
+    # Migrate safely: use the old manager snapshot until the manager has emitted
+    # its own unified artifact. Entry-only snapshots must not erase peak ROI.
     candidates = manager_unified or legacy or unified
     candidates = [item for item in candidates
                   if str((item.get("workflow_run") or {}).get("id", "")) != current]
     candidates.sort(key=lambda item: item.get("created_at", ""), reverse=True)
-    run_id = str((candidates[0].get("workflow_run") or {}).get("id", "")) if candidates else ""
+    selected = candidates[0] if candidates else None
+    run_id = str((selected.get("workflow_run") or {}).get("id", "")) if selected else ""
+    artifact_name = str(selected.get("name", "")) if selected else ""
     with open(output, "a", encoding="utf-8") as handle:
-        handle.write(f"run_id={run_id}\n")
-    print("Previous unified position state found." if run_id else "No prior state artifact.")
+        handle.write(f"run_id={run_id}\nartifact_name={artifact_name}\n")
+    print("Previous position state artifact found." if run_id else "No prior state artifact.")
     return 0
 
 
