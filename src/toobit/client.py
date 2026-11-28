@@ -875,6 +875,7 @@ class ToobitFuturesClient:
         if bool(order_id) == bool(client_order_id):
             raise ValueError("provide exactly one of order_id or client_order_id")
         params = {"orderId": order_id} if order_id else {"origClientOrderId": client_order_id}
+        params["category"] = "USDT"
         response = self._request("GET", "/api/v2/futures/order", params, signed=True)
         if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
             raise ToobitAPIError("Unexpected v2 regular-order lookup response")
@@ -1059,7 +1060,10 @@ class ToobitFuturesClient:
         }
         submission_error: Exception | None = None
         try:
-            self._request_v2_json("POST", "/api/v2/futures/order", body)
+            # The single-order route accepts signed parameters in the query
+            # string. Keep JSON-body signing for routes that explicitly require
+            # a JSON payload (for example batch-orders).
+            self._request("POST", "/api/v2/futures/order", body, signed=True)
         except Exception as exc:
             # Never blindly retry an ambiguous order submission.
             submission_error = exc
