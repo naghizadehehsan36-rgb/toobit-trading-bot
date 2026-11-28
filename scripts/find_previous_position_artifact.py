@@ -29,12 +29,12 @@ def main() -> int:
         raise SystemExit(f"Cannot locate previous position state; fail closed: {exc}")
 
     current = os.environ.get("GITHUB_RUN_ID", "")
-    manager_unified = [item for item in unified
-                       if "position manager" in str((item.get("workflow_run") or {}).get("name", "")).lower()
-                       and str((item.get("workflow_run") or {}).get("id", "")) != current]
-    # Migrate safely: use the old manager snapshot until the manager has emitted
-    # its own unified artifact. Entry-only snapshots must not erase peak ROI.
-    candidates = manager_unified or legacy or unified
+    # Entry workflow restores the previous unified artifact before upserting a
+    # newly protected position. Always choose the newest unified snapshot so a
+    # new second position is not hidden behind an older manager-only snapshot.
+    # If the newest artifact lacks a position state, the manager fails closed
+    # instead of silently falling back to stale peak-ROI data.
+    candidates = unified or legacy
     candidates = [item for item in candidates
                   if str((item.get("workflow_run") or {}).get("id", "")) != current]
     candidates.sort(key=lambda item: item.get("created_at", ""), reverse=True)
