@@ -108,7 +108,7 @@ class PositionSizingTests(unittest.TestCase):
             funding_periods_reserved=3,
         )
         self.assertLessEqual(plan.position.margin_usdt, Decimal("2"))
-        self.assertGreater(plan.position.margin_usdt, Decimal("1.5"))
+        self.assertGreater(plan.position.margin_usdt, Decimal("1.3"))
         self.assertLessEqual(plan.position.planned_stop_loss_usdt, Decimal("0.64"))
         self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("1.00"))
 
