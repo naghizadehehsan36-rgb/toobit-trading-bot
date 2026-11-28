@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 VERSION = 1
-DEFAULT_DAILY_LOSS_LIMIT = Decimal("1.25")
+DEFAULT_DAILY_LOSS_LIMIT = Decimal("6.00")
 
 
 def _d(value: Any, field: str) -> Decimal:
