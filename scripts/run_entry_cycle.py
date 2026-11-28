@@ -34,25 +34,36 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     api = client or ToobitFuturesClient()
     report = run_scan(api)
     candidate = report.get("best_signal")
+    # Live mode requires both explicit repository gates and both API credentials.
+    auto_entry_enabled = os.getenv("TOOBIT_AUTO_ENTRY_ENABLED", "").lower() == "true"
+    live_trading_enabled = os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() == "true"
+    credentials_available = bool(api.api_key and api.api_secret)
+    live_enabled = auto_entry_enabled and live_trading_enabled
+    live_ready = live_enabled and credentials_available
     result: dict[str, Any] = {
-        "mode": "PREVIEW_ONLY",
+        "mode": "WAITING_FOR_SIGNAL" if not candidate else "PREVIEW_ONLY",
+        "live_readiness": "LIVE_READY" if live_ready else "PREVIEW_ONLY",
+        "readiness_checks": {
+            "auto_entry_enabled": auto_entry_enabled,
+            "live_trading_enabled": live_trading_enabled,
+            "api_credentials_available": credentials_available,
+        },
         "entry_orders_sent": 0,
         "selected_signal": candidate,
         "execution": None,
     }
-    # Live mode must be deliberately enabled in both GitHub repository vars.
-    live_enabled = (
-        os.getenv("TOOBIT_AUTO_ENTRY_ENABLED", "").lower() == "true"
-        and os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() == "true"
-    )
     if not candidate:
-        result["reason"] = "No qualifying signal"
+        result["reason"] = (
+            "No qualifying signal; live gates and credentials are ready, waiting for a signal"
+            if live_ready else
+            "No qualifying signal; live execution is not fully enabled or credentials are unavailable"
+        )
         return result
     if not live_enabled:
         result["reason"] = "Automatic entry gates are disabled; signal is preview only"
         return result
 
-    if not api.api_key or not api.api_secret:
+    if not credentials_available:
         raise RuntimeError("Live entry enabled but API credentials are unavailable")
 
     symbol = str(candidate["symbol"])
@@ -140,7 +151,9 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
 def main() -> None:
     result = run_cycle()
     print(json.dumps(result, indent=2, default=str, sort_keys=True))
-    if result["mode"] == "PREVIEW_ONLY":
+    if result["mode"] == "WAITING_FOR_SIGNAL":
+        print("ENTRY_WAITING_FOR_SIGNAL: no orders were sent.")
+    elif result["mode"] == "PREVIEW_ONLY":
         print("ENTRY_PREVIEW_COMPLETE: no orders were sent.")
 
 
