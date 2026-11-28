@@ -35,6 +35,7 @@ def calculate_position_plan(
     risk_budget_usdt: Decimal | str | int | float,
     available_margin_usdt: Decimal | str | int | float,
     max_margin_fraction: Decimal | str | int | float,
+    target_margin_usdt: Decimal | str | int | float | None = None,
     max_position_margin_usdt: Decimal | str | int | float | None = None,
     max_stop_loss_usdt: Decimal | str | int | float | None = None,
     entry_price: Decimal | str | int | float,
@@ -53,6 +54,10 @@ def calculate_position_plan(
     step = dec(quantity_step, "quantity_step")
     minimum = dec(minimum_quantity, "minimum_quantity")
     stop_roi = dec(initial_stop_roi_percent, "initial_stop_roi_percent")
+    target_margin = (
+        None if target_margin_usdt is None
+        else dec(target_margin_usdt, "target_margin_usdt")
+    )
     max_position_margin = (
         None if max_position_margin_usdt is None
         else dec(max_position_margin_usdt, "max_position_margin_usdt")
@@ -70,6 +75,8 @@ def calculate_position_plan(
         raise ValueError("max_margin_fraction must be in (0, 1]")
     if stop_roi >= 0 or stop_roi <= -100:
         raise ValueError("initial_stop_roi_percent must be between -100 and 0")
+    if target_margin is not None and target_margin <= 0:
+        raise ValueError("target_margin_usdt must be positive")
     if max_position_margin is not None and max_position_margin <= 0:
         raise ValueError("max_position_margin_usdt must be positive")
     if max_stop_loss is not None and max_stop_loss <= 0:
@@ -77,9 +84,35 @@ def calculate_position_plan(
     if not tiers:
         raise ValueError("leverage_tiers cannot be empty")
 
-    # Round the exchange minimum upward to a valid quantity step; never size up
-    # to consume the available risk budget.
-    quantity = (minimum / step).to_integral_value(rounding=ROUND_CEILING) * step
+    # Round the exchange minimum upward to a valid quantity step.
+    minimum_valid_quantity = (minimum / step).to_integral_value(rounding=ROUND_CEILING) * step
+    if target_margin is None:
+        quantity = minimum_valid_quantity
+    else:
+        # Size toward the requested margin while respecting available-margin
+        # allocation, the hard position cap, exchange quantity steps, and
+        # the leverage tier applicable to the resulting notional.
+        margin_target = min(target_margin, available * fraction)
+        if max_position_margin is not None:
+            margin_target = min(margin_target, max_position_margin)
+        candidates = [minimum_valid_quantity]
+        for tier in tiers:
+            tier_quantity = (
+                margin_target * Decimal(tier.max_leverage) / (entry * multiplier)
+            )
+            rounded = (tier_quantity / step).to_integral_value(rounding=ROUND_DOWN) * step
+            if rounded >= minimum_valid_quantity:
+                candidates.append(rounded)
+        valid_candidates = []
+        for candidate_quantity in set(candidates):
+            candidate_notional = candidate_quantity * multiplier * entry
+            candidate_leverage = select_max_leverage(symbol, candidate_notional, tiers)
+            candidate_margin = candidate_notional / Decimal(candidate_leverage)
+            if candidate_margin <= margin_target:
+                valid_candidates.append((candidate_margin, candidate_quantity))
+        if not valid_candidates:
+            raise ValueError("Exchange minimum quantity exceeds the target margin budget")
+        quantity = max(valid_candidates, key=lambda item: item[0])[1]
     notional = quantity * multiplier * entry
     leverage = select_max_leverage(symbol, notional, tiers)
     margin = notional / Decimal(leverage)
@@ -137,6 +170,7 @@ def calculate_cost_aware_position_plan(
     risk_budget_usdt: Decimal | str | int | float,
     available_margin_usdt: Decimal | str | int | float,
     max_margin_fraction: Decimal | str | int | float,
+    target_margin_usdt: Decimal | str | int | float | None = None,
     max_position_margin_usdt: Decimal | str | int | float | None = None,
     max_stop_loss_usdt: Decimal | str | int | float | None = None,
     entry_price: Decimal | str | int | float,
@@ -159,6 +193,7 @@ def calculate_cost_aware_position_plan(
         symbol=symbol, risk_budget_usdt=total_risk,
         available_margin_usdt=available_margin_usdt,
         max_margin_fraction=max_margin_fraction,
+        target_margin_usdt=target_margin_usdt,
         max_position_margin_usdt=max_position_margin_usdt,
         max_stop_loss_usdt=max_stop_loss_usdt,
         entry_price=entry_price,
