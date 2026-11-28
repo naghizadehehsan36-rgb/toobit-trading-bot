@@ -27,6 +27,28 @@ class ToobitFuturesClientTests(unittest.TestCase):
         with self.assertRaises(ToobitAPIError):
             self.client.get_risk_limits("NEW-SWAP-USDT")
 
+    def test_get_risk_limits_accepts_exchange_value_schema(self):
+        self.client.get_contract = Mock(return_value={"symbol": "EVAA-SWAP-USDT"})
+        self.client._request = Mock(return_value=[
+            {"level": 1, "value": "10000.0", "maxLeverage": 10,
+             "initialMargin": "0.1", "maintainMargin": "0.05"},
+        ])
+        tiers = self.client.get_risk_limits("EVAA-SWAP-USDT")
+        self.assertEqual(tiers[0]["value"], "10000.0")
+        self.assertNotIn("quantity", tiers[0])
+
+    def test_get_risk_limits_rejects_mixed_boundary_schemas(self):
+        self.client.get_contract = Mock(return_value={"symbol": "EVAA-SWAP-USDT"})
+        self.client._request = Mock(return_value=[
+            {"level": 1, "quantity": "100", "maxLeverage": 10,
+             "initialMargin": "0.1", "maintainMargin": "0.05"},
+            {"level": 2, "value": "10000", "maxLeverage": 5,
+             "initialMargin": "0.2", "maintainMargin": "0.1"},
+        ])
+        with self.assertRaises(ToobitAPIError):
+            self.client.get_risk_limits("EVAA-SWAP-USDT")
+
+
     def test_set_max_leverage_uses_highest_live_tier_and_confirms_response(self):
         self.client.get_risk_limits = Mock(return_value=[
             {"level": 1, "maxLeverage": 100},

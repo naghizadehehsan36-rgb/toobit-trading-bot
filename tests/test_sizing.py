@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 
-from toobit.leverage import tiers_from_risk_limits
+from toobit.leverage import tiers_from_risk_limits, select_max_leverage
 from toobit.sizing import (calculate_position_plan, calculate_cost_aware_position_plan, contract_quantity_rules)
 
 
@@ -17,6 +17,30 @@ class PositionSizingTests(unittest.TestCase):
     def test_risk_tier_quantity_converts_to_quote_notional(self):
         self.assertEqual(self.tiers[0].max_notional, Decimal("100"))
         self.assertEqual(self.tiers[1].max_notional, Decimal("500"))
+
+    def test_current_value_schema_is_already_quote_notional(self):
+        value_tiers = tiers_from_risk_limits([
+            {"level": 1, "value": "10000.0", "maxLeverage": 10,
+             "initialMargin": "0.1", "maintainMargin": "0.05"},
+            {"level": 2, "value": "25000.0", "maxLeverage": 5,
+             "initialMargin": "0.2", "maintainMargin": "0.1"},
+        ], "0.01", "2.5")
+        self.assertEqual(value_tiers[0].max_notional, Decimal("10000.0"))
+        self.assertIsNone(value_tiers[1].max_notional)
+        self.assertEqual(select_max_leverage("EVAA-SWAP-USDT", "9000", value_tiers), 10)
+        self.assertEqual(select_max_leverage("EVAA-SWAP-USDT", "15000", value_tiers), 5)
+
+    def test_ambiguous_or_mixed_tier_boundary_schema_fails_closed(self):
+        with self.assertRaises(ValueError):
+            tiers_from_risk_limits([
+                {"level": 1, "quantity": "100", "value": "100", "maxLeverage": 10},
+            ], "0.01", "100")
+        with self.assertRaises(ValueError):
+            tiers_from_risk_limits([
+                {"level": 1, "quantity": "100", "maxLeverage": 10},
+                {"level": 2, "value": "500", "maxLeverage": 5},
+            ], "0.01", "100")
+
 
     def test_size_uses_minimum_quantity_and_highest_allowed_leverage(self):
         plan = calculate_position_plan(

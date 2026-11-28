@@ -37,13 +37,10 @@ def tiers_from_risk_limits(
     contract_multiplier: Decimal | str | int | float,
     mark_price: Decimal | str | int | float,
 ) -> list[LeverageTier]:
-    """Convert Toobit's cumulative contract-quantity brackets into USDT notionals.
+    """Normalize Toobit risk-limit schemas into quote-notional tiers.
 
-    Toobit documents riskLimits.quantity as the tier quantity. For linear
-    contracts, this adapter treats it as contract count and converts it to
-    quote notional using contracts * contractMultiplier * markPrice.
-    If Toobit changes the quantity unit or required fields are absent, fail
-    closed rather than guessing.
+    quantity is contract count and requires conversion; value is an already
+    denominated quote-value boundary. Never treat value as contracts.
     """
     multiplier = _decimal(contract_multiplier, "contract_multiplier")
     price = _decimal(mark_price, "mark_price")
@@ -52,30 +49,40 @@ def tiers_from_risk_limits(
     rows = list(risk_limits)
     if not rows:
         raise ValueError("risk_limits cannot be empty")
-    parsed: list[tuple[Decimal, int]] = []
+    parsed = []
+    schema = None
     for row in rows:
         try:
-            quantity = _decimal(row["quantity"], "risk tier quantity")
+            has_q = row.get("quantity") is not None
+            has_v = row.get("value") is not None
+            if has_q == has_v:
+                raise ValueError("exactly one of quantity or value is required")
+            current = "quantity" if has_q else "value"
+            if schema is not None and current != schema:
+                raise ValueError("mixed risk-limit boundary schemas")
+            schema = current
+            boundary = _decimal(row["quantity"] if has_q else row["value"], "tier boundary")
             leverage = int(row["maxLeverage"])
+            level = int(row.get("level", len(parsed) + 1))
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("Malformed Toobit risk-limit row") from exc
-        if quantity <= 0 or leverage < 1:
-            raise ValueError("Invalid Toobit risk-limit quantity or leverage")
-        parsed.append((quantity * multiplier * price, leverage))
+        if boundary <= 0 or leverage < 1 or level < 1:
+            raise ValueError("Invalid Toobit risk-limit boundary, level, or leverage")
+        notional = boundary * multiplier * price if current == "quantity" else boundary
+        parsed.append((notional, leverage, level))
+    parsed.sort(key=lambda item: item[2])
     if any(parsed[i][0] <= parsed[i - 1][0] for i in range(1, len(parsed))):
-        raise ValueError("Toobit risk-limit quantities must be strictly increasing")
-    tiers: list[LeverageTier] = []
+        raise ValueError("Risk-limit boundaries must strictly increase by level")
+    if any(parsed[i][2] != parsed[i - 1][2] + 1 for i in range(1, len(parsed))):
+        raise ValueError("Risk-limit levels must be consecutive")
+    tiers = []
     lower = Decimal("0")
-    previous = Decimal("0")
-    for upper, leverage in parsed:
-        if upper <= previous:
-            raise ValueError("Toobit risk-limit quantities must be strictly increasing")
+    for upper, leverage, _ in parsed:
         tiers.append(LeverageTier(lower, upper, leverage))
         lower = upper
-        previous = upper
+    last = tiers[-1]
+    tiers[-1] = LeverageTier(last.min_notional, None, last.max_leverage)
     return tiers
-
-
 def select_max_leverage(
     symbol: str,
     position_notional: Decimal | str | int | float,
