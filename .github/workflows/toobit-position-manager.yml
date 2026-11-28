@@ -43,6 +43,9 @@ jobs:
           github-token: ${{ github.token }}
         continue-on-error: false
 
+      - name: Initialize persistent state directory
+        run: mkdir -p .state
+
       - name: Reconcile position and enforce risk controls
         env:
           PYTHONPATH: src
@@ -62,3 +65,4 @@ jobs:
           path: .state/
           retention-days: 30
           if-no-files-found: error
+          include-hidden-files: true
