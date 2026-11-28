@@ -18,8 +18,11 @@ from toobit.scan import run_scan
 from toobit.sizing import contract_quantity_rules, calculate_cost_aware_position_plan
 
 
-RISK_CAP = Decimal("0.25")
+# $0.75 maximum all-in risk: stop loss <= $0.64 plus up to $0.11 costs.
+RISK_CAP = Decimal("0.75")
 MAX_MARGIN_FRACTION = Decimal("0.20")
+MAX_POSITION_MARGIN_USDT = Decimal("2.00")
+MAX_STOP_LOSS_USDT = Decimal("0.64")
 FUNDING_PERIODS_RESERVED = 3
 
 
@@ -106,6 +109,8 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         risk_budget_usdt=RISK_CAP,
         available_margin_usdt=available,
         max_margin_fraction=MAX_MARGIN_FRACTION,
+        max_position_margin_usdt=MAX_POSITION_MARGIN_USDT,
+        max_stop_loss_usdt=MAX_STOP_LOSS_USDT,
         entry_price=mark,
         contract_multiplier=contract["contractMultiplier"],
         quantity_step=step,
