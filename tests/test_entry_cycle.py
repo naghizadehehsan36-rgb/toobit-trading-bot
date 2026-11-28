@@ -4,10 +4,15 @@ import time
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from scripts.run_entry_cycle import run_cycle
+from scripts.run_entry_cycle import count_open_positions, run_cycle
 
 
 class EntryCycleTests(unittest.TestCase):
+    def test_open_position_count_includes_long_and_short_positions(self):
+        self.assertEqual(count_open_positions([
+            {"position": "0.01"}, {"position": "-0.02"}, {"position": "0"},
+        ]), 2)
+
     @patch("scripts.run_entry_cycle.run_scan")
     def test_signal_is_preview_only_when_gates_are_closed(self, scan):
         scan.return_value = {
