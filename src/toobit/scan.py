@@ -38,7 +38,7 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
-def run_scan(client: ToobitFuturesClient | None = None) -> dict:
+def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: bool = False) -> dict:
     api = client or ToobitFuturesClient()
     market = ToobitMarketData(api)
     first_server_time = market.server_time()
@@ -50,6 +50,18 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
         and row.get("inverse") is False and row.get("quoteAsset") == "USDT"
         and isinstance(row.get("symbol"), str)
     }
+
+    # Manual one-shot test mode deliberately bypasses market-signal, turnover,
+    # spread, candle, and order-book selection rules. It only enumerates
+    # exchange-listed, currently trading USDT-margined linear contracts.
+    if random_test_mode:
+        return _json_safe({
+            "mode": "RANDOM_TEST_SELECTION",
+            "eligible_contracts": len(contracts),
+            "random_test_entry_candidates": [{"symbol": symbol} for symbol in sorted(contracts)],
+            "entry_orders_sent": 0,
+            "note": "Random test selection only; execution/account/risk and exchange validity safeguards are enforced downstream.",
+        })
     tickers = market.contract_tickers_24h()
     if contracts and not tickers:
         raise ToobitAPIError("24h ticker feed returned no rows; safe mode")
