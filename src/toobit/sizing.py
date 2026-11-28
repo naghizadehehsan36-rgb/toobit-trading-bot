@@ -35,6 +35,8 @@ def calculate_position_plan(
     risk_budget_usdt: Decimal | str | int | float,
     available_margin_usdt: Decimal | str | int | float,
     max_margin_fraction: Decimal | str | int | float,
+    max_position_margin_usdt: Decimal | str | int | float | None = None,
+    max_stop_loss_usdt: Decimal | str | int | float | None = None,
     entry_price: Decimal | str | int | float,
     contract_multiplier: Decimal | str | int | float,
     quantity_step: Decimal | str | int | float,
@@ -51,6 +53,14 @@ def calculate_position_plan(
     step = dec(quantity_step, "quantity_step")
     minimum = dec(minimum_quantity, "minimum_quantity")
     stop_roi = dec(initial_stop_roi_percent, "initial_stop_roi_percent")
+    max_position_margin = (
+        None if max_position_margin_usdt is None
+        else dec(max_position_margin_usdt, "max_position_margin_usdt")
+    )
+    max_stop_loss = (
+        None if max_stop_loss_usdt is None
+        else dec(max_stop_loss_usdt, "max_stop_loss_usdt")
+    )
     tiers = list(leverage_tiers)
     if not symbol or not symbol.strip():
         raise ValueError("symbol is required")
@@ -60,6 +70,10 @@ def calculate_position_plan(
         raise ValueError("max_margin_fraction must be in (0, 1]")
     if stop_roi >= 0 or stop_roi <= -100:
         raise ValueError("initial_stop_roi_percent must be between -100 and 0")
+    if max_position_margin is not None and max_position_margin <= 0:
+        raise ValueError("max_position_margin_usdt must be positive")
+    if max_stop_loss is not None and max_stop_loss <= 0:
+        raise ValueError("max_stop_loss_usdt must be positive")
     if not tiers:
         raise ValueError("leverage_tiers cannot be empty")
 
@@ -72,6 +86,10 @@ def calculate_position_plan(
     planned_loss = margin * abs(stop_roi) / Decimal("100")
     if margin > available * fraction or planned_loss > risk:
         raise ValueError("Exchange minimum quantity exceeds the approved risk or margin budget")
+    if max_position_margin is not None and margin > max_position_margin:
+        raise ValueError("Exchange minimum quantity exceeds the per-position margin cap")
+    if max_stop_loss is not None and planned_loss > max_stop_loss:
+        raise ValueError("Exchange minimum quantity exceeds the per-trade stop-loss cap")
     return PositionPlan(
         leverage=leverage, quantity_contracts=quantity, notional_usdt=notional,
         margin_usdt=margin, planned_stop_loss_usdt=planned_loss,
@@ -119,6 +137,8 @@ def calculate_cost_aware_position_plan(
     risk_budget_usdt: Decimal | str | int | float,
     available_margin_usdt: Decimal | str | int | float,
     max_margin_fraction: Decimal | str | int | float,
+    max_position_margin_usdt: Decimal | str | int | float | None = None,
+    max_stop_loss_usdt: Decimal | str | int | float | None = None,
     entry_price: Decimal | str | int | float,
     contract_multiplier: Decimal | str | int | float,
     quantity_step: Decimal | str | int | float,
@@ -138,7 +158,10 @@ def calculate_cost_aware_position_plan(
     position = calculate_position_plan(
         symbol=symbol, risk_budget_usdt=total_risk,
         available_margin_usdt=available_margin_usdt,
-        max_margin_fraction=max_margin_fraction, entry_price=entry_price,
+        max_margin_fraction=max_margin_fraction,
+        max_position_margin_usdt=max_position_margin_usdt,
+        max_stop_loss_usdt=max_stop_loss_usdt,
+        entry_price=entry_price,
         contract_multiplier=contract_multiplier, quantity_step=quantity_step,
         minimum_quantity=minimum_quantity, leverage_tiers=leverage_tiers,
         initial_stop_roi_percent=initial_stop_roi_percent,
