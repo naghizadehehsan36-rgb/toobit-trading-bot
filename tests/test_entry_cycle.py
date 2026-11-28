@@ -14,6 +14,30 @@ class EntryCycleTests(unittest.TestCase):
         ]), 2)
 
     @patch("scripts.run_entry_cycle.run_scan")
+    def test_one_shot_mode_selects_safety_filtered_candidate_without_strategy_signal(self, scan):
+        candidate = {
+            "symbol": "ETH-SWAP-USDT",
+            "side": "SHORT",
+            "score": "0.4",
+            "price_move_30m_pct": "-0.4",
+            "signal_candle_open_time": int(time.time() * 1000),
+        }
+        scan.return_value = {"best_signal": None, "test_entry_candidates": [candidate]}
+        api = Mock()
+        with patch.dict(os.environ, {
+            "TOOBIT_AUTO_ENTRY_ENABLED": "false",
+            "TOOBIT_LIVE_TRADING_ENABLED": "false",
+            "TOOBIT_ONE_SHOT_TEST_ENTRY": "true",
+        }, clear=False):
+            result = run_cycle(api)
+        self.assertEqual(result["selected_signal"], candidate)
+        self.assertTrue(result["one_shot_test_entry_requested"])
+        self.assertEqual(result["mode"], "PREVIEW_ONLY")
+        self.assertEqual(result["entry_orders_sent"], 0)
+        api.place_ioc_entry_and_protect.assert_not_called()
+        api.configure_leverage_for_plan.assert_not_called()
+
+    @patch("scripts.run_entry_cycle.run_scan")
     def test_signal_is_preview_only_when_gates_are_closed(self, scan):
         scan.return_value = {
             "best_signal": {
