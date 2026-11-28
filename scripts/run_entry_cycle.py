@@ -1,0 +1,148 @@
+"""One-cycle signal-to-entry execution pipeline.
+
+Default mode is preview-only. Live execution requires two repository variables
+and two code/environment gates; no credentials are printed.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from decimal import Decimal
+from typing import Any
+
+from toobit.client import ToobitFuturesClient
+from toobit.leverage import tiers_from_risk_limits
+from toobit.market_data import ToobitMarketData
+from toobit.scan import run_scan
+from toobit.sizing import contract_quantity_rules, calculate_cost_aware_position_plan
+
+
+RISK_CAP = Decimal("0.25")
+MAX_MARGIN_FRACTION = Decimal("0.20")
+FUNDING_PERIODS_RESERVED = 3
+
+
+def _d(value: Any, name: str) -> Decimal:
+    result = Decimal(str(value))
+    if not result.is_finite():
+        raise ValueError(f"Invalid {name}")
+    return result
+
+
+def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
+    api = client or ToobitFuturesClient()
+    report = run_scan(api)
+    candidate = report.get("best_signal")
+    result: dict[str, Any] = {
+        "mode": "PREVIEW_ONLY",
+        "entry_orders_sent": 0,
+        "selected_signal": candidate,
+        "execution": None,
+    }
+    # Live mode must be deliberately enabled in both GitHub repository vars.
+    live_enabled = (
+        os.getenv("TOOBIT_AUTO_ENTRY_ENABLED", "").lower() == "true"
+        and os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() == "true"
+    )
+    if not candidate:
+        result["reason"] = "No qualifying signal"
+        return result
+    if not live_enabled:
+        result["reason"] = "Automatic entry gates are disabled; signal is preview only"
+        return result
+
+    if not api.api_key or not api.api_secret:
+        raise RuntimeError("Live entry enabled but API credentials are unavailable")
+
+    symbol = str(candidate["symbol"])
+    side = str(candidate["side"]).upper()
+    if side not in {"LONG", "SHORT"}:
+        raise RuntimeError("Invalid signal direction")
+    now_ms = int(time.time() * 1000)
+    signal_time = int(candidate["signal_candle_open_time"])
+    if now_ms - signal_time > 600_000:
+        raise RuntimeError("Signal is older than the permitted one-candle freshness window")
+
+    # Recheck account-wide single-position rule before sizing/configuration.
+    positions = api.get_futures_positions()
+    if any(_d(row.get("position", "0"), "position") > 0 for row in positions):
+        result["reason"] = "Account already has a position; maximum-one-position rule"
+        return result
+
+    contract = api.get_contract(symbol)
+    mark = api.get_mark_price(symbol)
+    balances = api.get_futures_balance()
+    usdt = [row for row in balances if row.get("coin") == "USDT"]
+    if len(usdt) != 1:
+        raise RuntimeError("USDT Futures balance missing or ambiguous")
+    available = _d(usdt[0].get("availableBalance"), "available balance")
+    minimum, step = contract_quantity_rules(contract)
+    tiers = api.get_leverage_tiers(symbol, mark)
+    rates = api.get_commission_rates(symbol)
+    market = ToobitMarketData(api)
+    funding_rows = market.funding_rates()
+    funding = [row for row in funding_rows if row.get("symbol") == symbol]
+    if len(funding) != 1:
+        raise RuntimeError("Funding rate missing or ambiguous for selected contract")
+    rate = _d(funding[0]["rate"], "funding rate")
+    period = str(funding[0]["period"])
+    if not period:
+        raise RuntimeError("Funding period is missing")
+
+    plan = calculate_cost_aware_position_plan(
+        symbol=symbol,
+        risk_budget_usdt=RISK_CAP,
+        available_margin_usdt=available,
+        max_margin_fraction=MAX_MARGIN_FRACTION,
+        entry_price=mark,
+        contract_multiplier=contract["contractMultiplier"],
+        quantity_step=step,
+        minimum_quantity=minimum,
+        leverage_tiers=tiers,
+        entry_fee_rate=rates["openTakerFee"],
+        exit_fee_rate=rates["closeTakerFee"],
+        slippage_rate_per_leg="0.003",
+        funding_rate_per_period=rate,
+        funding_periods_reserved=FUNDING_PERIODS_RESERVED,
+        initial_stop_roi_percent="-32",
+    )
+    result["execution"] = {
+        "symbol": symbol,
+        "side": side,
+        "quantity_contracts": str(plan.position.quantity_contracts),
+        "leverage": plan.position.leverage,
+        "notional_usdt": str(plan.position.notional_usdt),
+        "margin_usdt": str(plan.position.margin_usdt),
+        "planned_stop_loss_usdt": str(plan.position.planned_stop_loss_usdt),
+        "reserved_costs_usdt": str(plan.costs.total_reserved_costs_usdt),
+        "total_planned_risk_usdt": str(plan.total_planned_risk_usdt),
+        "funding_period": period,
+        "funding_periods_reserved": FUNDING_PERIODS_RESERVED,
+    }
+
+    # Set leverage only after all read-only validations and only in explicitly
+    # enabled live mode. Then entry wrapper installs/read-backs MARK_PRICE SL.
+    api.configure_leverage_for_plan(symbol, plan.position)
+    entry = api.place_ioc_entry_and_protect(
+        symbol=symbol,
+        side=side,
+        quantity_contracts=plan.position.quantity_contracts,
+        planned_total_risk_usdt=plan.total_planned_risk_usdt,
+        allow_live_order=True,
+    )
+    result["mode"] = "LIVE_ENTRY_ATTEMPTED"
+    result["execution"]["entry_result"] = entry
+    result["entry_orders_sent"] = 1 if entry.get("opened") else 0
+    return result
+
+
+def main() -> None:
+    result = run_cycle()
+    print(json.dumps(result, indent=2, default=str, sort_keys=True))
+    if result["mode"] == "PREVIEW_ONLY":
+        print("ENTRY_PREVIEW_COMPLETE: no orders were sent.")
+
+
+if __name__ == "__main__":
+    main()
