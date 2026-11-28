@@ -49,7 +49,7 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     report = run_scan(api)
     one_shot_test_requested = os.getenv("TOOBIT_ONE_SHOT_TEST_ENTRY", "").lower() == "true"
     candidate = report.get("best_signal")
-    if one_shot_test_requested and candidate is None:
+    if one_shot_test_requested:
         test_candidates = report.get("test_entry_candidates") or []
         candidate = test_candidates[0] if test_candidates else None
     # Live mode requires both explicit repository gates and both API credentials.
