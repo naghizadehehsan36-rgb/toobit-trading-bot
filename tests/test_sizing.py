@@ -18,53 +18,58 @@ class PositionSizingTests(unittest.TestCase):
         self.assertEqual(self.tiers[0].max_notional, Decimal("100"))
         self.assertEqual(self.tiers[1].max_notional, Decimal("500"))
 
-    def test_size_obeys_risk_margin_and_tier_caps(self):
+    def test_size_uses_minimum_quantity_and_highest_allowed_leverage(self):
         plan = calculate_position_plan(
-            symbol="TEST-SWAP-USDT",
-            risk_budget_usdt="10",
-            available_margin_usdt="100",
-            max_margin_fraction="0.5",
-            entry_price="100",
-            contract_multiplier="0.01",
-            quantity_step="1",
-            minimum_quantity="1",
-            leverage_tiers=self.tiers,
+            symbol="TEST-SWAP-USDT", risk_budget_usdt="10",
+            available_margin_usdt="100", max_margin_fraction="0.5",
+            entry_price="100", contract_multiplier="0.01", quantity_step="1",
+            minimum_quantity="1", leverage_tiers=self.tiers,
         )
+        self.assertEqual(plan.quantity_contracts, Decimal("1"))
+        self.assertEqual(plan.leverage, 50)
         self.assertLessEqual(plan.planned_stop_loss_usdt, Decimal("10"))
-        self.assertLessEqual(plan.margin_usdt, Decimal("50"))
-        self.assertLessEqual(plan.leverage, 50)
-        self.assertGreater(plan.quantity_contracts, 0)
+
+    def test_minimum_quantity_is_rounded_up_to_step(self):
+        plan = calculate_position_plan(
+            symbol="TEST-SWAP-USDT", risk_budget_usdt="10",
+            available_margin_usdt="100", max_margin_fraction="0.5",
+            entry_price="100", contract_multiplier="0.01", quantity_step="0.5",
+            minimum_quantity="1.1", leverage_tiers=self.tiers,
+        )
+        self.assertEqual(plan.quantity_contracts, Decimal("1.5"))
 
     def test_contract_quantity_rules_use_lot_size_and_precision(self):
         contract = {
-            "contractMultiplier": "0.01",
-            "minTradePrecision": "0.1",
+            "contractMultiplier": "0.01", "minTradePrecision": "0.1",
             "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"}],
         }
         minimum, step = contract_quantity_rules(contract)
         self.assertEqual(minimum, Decimal("0.1"))
         self.assertEqual(step, Decimal("0.1"))
 
-    def test_cost_aware_plan_keeps_stop_and_reserves_inside_total_risk(self):
+    def test_cost_aware_plan_keeps_minimum_size_and_reserves_inside_total_risk(self):
         plan = calculate_cost_aware_position_plan(
-            symbol="TEST-SWAP-USDT",
-            risk_budget_usdt="0.25",
-            available_margin_usdt="100",
-            max_margin_fraction="0.5",
-            entry_price="100",
-            contract_multiplier="0.01",
-            quantity_step="1",
-            minimum_quantity="1",
-            leverage_tiers=self.tiers,
-            entry_fee_rate="0.0005",
-            exit_fee_rate="0.0005",
-            slippage_rate_per_leg="0.003",
-            funding_rate_per_period="0.0001",
+            symbol="TEST-SWAP-USDT", risk_budget_usdt="0.25",
+            available_margin_usdt="100", max_margin_fraction="0.5",
+            entry_price="100", contract_multiplier="0.01", quantity_step="1",
+            minimum_quantity="1", leverage_tiers=self.tiers,
+            entry_fee_rate="0.0005", exit_fee_rate="0.0005",
+            slippage_rate_per_leg="0.003", funding_rate_per_period="0.0001",
             funding_periods_reserved=3,
         )
+        self.assertEqual(plan.position.quantity_contracts, Decimal("1"))
+        self.assertEqual(plan.position.leverage, 50)
         self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("0.25"))
         self.assertGreater(plan.costs.total_reserved_costs_usdt, 0)
-        self.assertGreater(plan.position.quantity_contracts, 0)
+
+    def test_minimum_quantity_that_exceeds_risk_is_rejected(self):
+        with self.assertRaises(ValueError):
+            calculate_position_plan(
+                symbol="TEST", risk_budget_usdt="0.00001",
+                available_margin_usdt="100", max_margin_fraction="0.5",
+                entry_price="100", contract_multiplier="0.01",
+                quantity_step="1", minimum_quantity="1", leverage_tiers=self.tiers,
+            )
 
     def test_invalid_margin_fraction_fails_closed(self):
         with self.assertRaises(ValueError):
