@@ -72,6 +72,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
     universe.sort(key=lambda item: item[1], reverse=True)
 
     candidates: list[dict] = []
+    test_entry_candidates: list[dict] = []
     rejections: Counter[str] = Counter()
     failures = 0
     failure_reasons: Counter[str] = Counter()
@@ -100,6 +101,26 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
                 diagnostics={"symbol_filter_rejections": rejections},
             )
             candidates.extend(found)
+
+            # Explicit one-shot test candidates bypass only the +/-10% momentum
+            # threshold. Contract status, USDT quote, turnover, closed-candle
+            # integrity, spread, book, and all execution/account/risk gates remain.
+            if len(candles) >= 7 and turnover > Decimal("1000000"):
+                move_pct = (candles[-1].close / candles[-7].close - Decimal("1")) * Decimal("100")
+                if move_pct != 0:
+                    test_entry_candidates.append({
+                        "symbol": symbol,
+                        "side": "LONG" if move_pct > 0 else "SHORT",
+                        "score": abs(move_pct),
+                        "price_move_30m_pct": move_pct,
+                        "volume_24h_usdt": turnover,
+                        "spread_pct": (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100"),
+                        "reference_close_30m_ago": candles[-7].close,
+                        "latest_closed_price": candles[-1].close,
+                        "executable_price": ask if move_pct > 0 else bid,
+                        "signal_candle_open_time": candles[-1].open_time,
+                        "selection_reason": "one-shot test: direction follows sign of last closed 30m move",
+                    })
         except (ValueError, ToobitAPIError, KeyError, TypeError) as exc:
             failures += 1
             failure_reasons[f"{type(exc).__name__}: {str(exc)[:120]}"] += 1
@@ -133,6 +154,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
         "long_candidates": longs,
         "short_candidates": shorts,
         "best_signal": ranked[0] if ranked else None,
+        "test_entry_candidates": _json_safe(sorted(test_entry_candidates, key=lambda r: r["score"], reverse=True)[:10]),
         "entry_orders_sent": 0,
         "note": "Read-only scan. Only the two requested momentum criteria select signals; data validation, spread, account, sizing, order-book depth, and stop-loss controls remain execution safeguards.",
     })
