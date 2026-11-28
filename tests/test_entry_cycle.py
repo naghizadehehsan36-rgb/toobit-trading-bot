@@ -42,7 +42,7 @@ class EntryCycleTests(unittest.TestCase):
         }
         api = Mock()
         api.get_daily_risk_snapshot.return_value = {
-            "realized_pnl_usdt": Decimal("-1.30"),
+            "realized_pnl_usdt": Decimal("-6.10"),
             "unrealized_pnl_usdt": Decimal("0"),
             "fees_usdt": Decimal("0"),
             "funding_paid_usdt": Decimal("0"),
@@ -53,7 +53,7 @@ class EntryCycleTests(unittest.TestCase):
         }, clear=False):
             result = run_cycle(api)
         self.assertEqual(result["mode"], "DAILY_RISK_LOCKED")
-        self.assertEqual(result["daily_net_pnl_usdt"], "-1.30")
+        self.assertEqual(result["daily_net_pnl_usdt"], "-6.10")
         self.assertEqual(result["entry_orders_sent"], 0)
         api.get_futures_positions.assert_not_called()
         api.place_ioc_entry_and_protect.assert_not_called()
