@@ -47,7 +47,11 @@ def count_open_positions(positions: list[dict[str, Any]]) -> int:
 def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     api = client or ToobitFuturesClient()
     report = run_scan(api)
+    one_shot_test_requested = os.getenv("TOOBIT_ONE_SHOT_TEST_ENTRY", "").lower() == "true"
     candidate = report.get("best_signal")
+    if one_shot_test_requested and candidate is None:
+        test_candidates = report.get("test_entry_candidates") or []
+        candidate = test_candidates[0] if test_candidates else None
     # Live mode requires both explicit repository gates and both API credentials.
     auto_entry_enabled = os.getenv("TOOBIT_AUTO_ENTRY_ENABLED", "").lower() == "true"
     live_trading_enabled = os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() == "true"
@@ -64,17 +68,20 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         },
         "entry_orders_sent": 0,
         "selected_signal": candidate,
+        "one_shot_test_entry_requested": one_shot_test_requested,
         "execution": None,
     }
     if not candidate:
         result["reason"] = (
-            "No qualifying signal; live gates and credentials are ready, waiting for a signal"
-            if live_ready else
-            "No qualifying signal; live execution is not fully enabled or credentials are unavailable"
+            "No valid, liquid, sufficiently tight-spread contract with a non-zero closed-candle direction; no test order sent"
+            if one_shot_test_requested else
+            ("No qualifying signal; live gates and credentials are ready, waiting for a signal"
+             if live_ready else
+             "No qualifying signal; live execution is not fully enabled or credentials are unavailable")
         )
         return result
     if not live_enabled:
-        result["reason"] = "Automatic entry gates are disabled; signal is preview only"
+        result["reason"] = "Automatic entry gates are disabled; signal/test candidate is preview only"
         return result
 
     if not credentials_available:
@@ -176,7 +183,7 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         planned_total_risk_usdt=plan.total_planned_risk_usdt,
         allow_live_order=True,
     )
-    result["mode"] = "LIVE_ENTRY_ATTEMPTED"
+    result["mode"] = "LIVE_TEST_ENTRY_ATTEMPTED" if one_shot_test_requested else "LIVE_ENTRY_ATTEMPTED"
     result["execution"]["entry_result"] = entry
     result["entry_orders_sent"] = 1 if entry.get("opened") else 0
     return result
