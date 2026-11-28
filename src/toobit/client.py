@@ -136,19 +136,71 @@ class ToobitFuturesClient:
             raise ToobitAPIError(f"Missing or ambiguous account leverage data for {symbol}")
         return rows[0]
 
-    def configure_leverage_for_plan(self, symbol: str, plan: PositionPlan) -> dict[str, Any]:
-        """Apply the plan leverage only after fresh tier and isolated-mode checks."""
-        if not isinstance(plan, PositionPlan):
-            raise TypeError("plan must be a PositionPlan")
+    def _assert_no_open_contract_activity(self, symbol: str) -> None:
+        """Fail closed before changing contract settings when this contract is active."""
         positions = self.get_futures_positions(symbol=symbol)
         if any(
-            row.get("symbol") == symbol and Decimal(str(row.get("position", "0"))) > 0
+            row.get("symbol") == symbol
+            and abs(Decimal(str(row.get("position", "0")))) > 0
             for row in positions
         ):
-            raise ToobitAPIError("Refusing to change leverage while this contract has an open position")
+            raise ToobitAPIError(
+                f"Cannot change margin/leverage for {symbol}: an open position exists"
+            )
+        regular = self.get_open_regular_orders(symbol)
+        if len(regular) >= 1000:
+            raise ToobitAPIError(
+                f"Cannot verify {symbol} is clear: open-order response reached page limit"
+            )
+        if regular:
+            raise ToobitAPIError(
+                f"Cannot change margin/leverage for {symbol}: open regular orders exist"
+            )
+        for category in ("STOP", "STOP_PROFIT_LOSS"):
+            if self.get_open_algo_orders(symbol, stop_category=category):
+                raise ToobitAPIError(
+                    f"Cannot change margin/leverage for {symbol}: active {category} orders exist"
+                )
+
+    def ensure_isolated_margin(self, symbol: str) -> dict[str, Any]:
+        """Switch an inactive contract to ISOLATED and verify the exchange read-back."""
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
         account = self.get_account_leverage(symbol)
-        if account.get("marginType") != "ISOLATED":
-            raise ToobitAPIError("Refusing leverage configuration: contract margin mode is not ISOLATED")
+        mode = account.get("marginType")
+        if mode == "ISOLATED":
+            return {"changed": False, "confirmed": account}
+        if mode != "CROSS":
+            raise ToobitAPIError(
+                f"Unknown margin mode for {symbol}: {mode!r}; refusing live execution"
+            )
+        # Never cancel user orders or switch mode while the contract is active.
+        self._assert_no_open_contract_activity(symbol)
+        response = self._request(
+            "POST", "/api/v1/futures/marginType",
+            {"symbol": symbol, "marginType": "ISOLATED"}, signed=True,
+        )
+        if (
+            not isinstance(response, dict)
+            or response.get("symbolId") != symbol
+            or response.get("marginType") != "ISOLATED"
+        ):
+            raise ToobitAPIError(
+                "Toobit did not confirm the requested ISOLATED margin-mode change"
+            )
+        confirmed = self.get_account_leverage(symbol)
+        if confirmed.get("marginType") != "ISOLATED":
+            raise ToobitAPIError(
+                "Margin-mode change was not confirmed by accountLeverage read-back"
+            )
+        return {"changed": True, "exchangeResponse": response, "confirmed": confirmed}
+
+    def configure_leverage_for_plan(self, symbol: str, plan: PositionPlan) -> dict[str, Any]:
+        """Safely ensure isolated mode, then apply only tier-permitted leverage."""
+        if not isinstance(plan, PositionPlan):
+            raise TypeError("plan must be a PositionPlan")
+        self._assert_no_open_contract_activity(symbol)
+        margin_mode = self.ensure_isolated_margin(symbol)
         mark_price = self.get_mark_price(symbol)
         tiers = self.get_leverage_tiers(symbol, mark_price)
         allowed = select_max_leverage(symbol, plan.notional_usdt, tiers)
@@ -160,7 +212,10 @@ class ToobitFuturesClient:
         confirmed = self.get_account_leverage(symbol)
         if int(confirmed["leverage"]) != plan.leverage or confirmed["marginType"] != "ISOLATED":
             raise ToobitAPIError("Leverage or isolated margin mode read-back did not match the plan")
-        return {"configured": changed, "confirmed": confirmed, "tierMaximum": allowed}
+        return {
+            "configured": changed, "confirmed": confirmed,
+            "tierMaximum": allowed, "marginMode": margin_mode,
+        }
 
     def get_mark_price(self, symbol: str) -> Decimal:
         if not symbol or not symbol.strip():
@@ -895,8 +950,8 @@ class ToobitFuturesClient:
         risk = Decimal(str(planned_total_risk_usdt))
         if not quantity.is_finite() or quantity <= 0:
             raise ValueError("quantity_contracts must be finite and positive")
-        if not risk.is_finite() or risk <= 0 or risk > Decimal("0.25"):
-            raise ToobitAPIError("Planned all-in trade risk must be positive and <= 0.25 USDT")
+        if not risk.is_finite() or risk <= 0 or risk > Decimal("6.00"):
+            raise ToobitAPIError("Planned all-in trade risk must be positive and <= 6.00 USDT")
 
         # Recompute the account-wide UTC daily loss immediately before any
         # opening-order preparation. Missing/partial account data fails closed.
@@ -905,9 +960,10 @@ class ToobitFuturesClient:
         daily_state = update_daily_snapshot(
             new_daily_state(utc_day_key(risk_timestamp_ms)), **daily_snapshot
         )
-        if daily_loss_limit_hit(daily_state, limit_usdt=Decimal("1.25")):
+        if daily_loss_limit_hit(daily_state, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT):
             raise ToobitAPIError(
-                "Daily loss limit reached (1.25 USDT); new entries are blocked until next UTC day"
+                f"Daily loss limit reached ({DEFAULT_DAILY_LOSS_LIMIT} USDT); "
+                "new entries are blocked until next UTC day"
             )
 
         contract = self.get_contract(symbol)
@@ -953,20 +1009,42 @@ class ToobitFuturesClient:
         if account.get("marginType") != "ISOLATED":
             raise ToobitAPIError("IOC entry refused: account margin mode is not ISOLATED")
 
-        # This bot is single-position and single-entry: no existing positions
-        # or open regular orders are allowed anywhere on the account.
+        # Enforce the account-wide two-position cap again immediately before
+        # submission. A position on this same symbol always blocks duplicate exposure.
         positions = self.get_futures_positions()
-        if any(Decimal(str(row.get("position", "0"))) > 0 for row in positions):
-            raise ToobitAPIError("An account position already exists; maximum-one-position rule")
+        open_positions = [
+            row for row in positions
+            if abs(Decimal(str(row.get("position", "0")))) > 0
+        ]
+        if any(row.get("symbol") == symbol for row in open_positions):
+            raise ToobitAPIError(
+                f"An open position already exists for {symbol}; duplicate-symbol entry refused"
+            )
+        if len(open_positions) >= 2:
+            raise ToobitAPIError(
+                "Account already has the maximum two open positions; new entry refused"
+            )
+
+        # Pending regular orders and STOP plan orders could independently
+        # create additional exposure, so keep the account-wide gate for them.
         existing_orders = self.get_open_regular_orders()
         if len(existing_orders) >= 1000:
-            raise ToobitAPIError("Open-order result reached API page limit; cannot verify account is clear")
+            raise ToobitAPIError("Open-order response reached API page limit; account state is ambiguous")
         if existing_orders:
-            raise ToobitAPIError("Existing regular orders found; refusing a second entry")
-        if self.get_open_algo_orders(stop_category="STOP") or self.get_open_algo_orders(
-            stop_category="STOP_PROFIT_LOSS"
-        ):
-            raise ToobitAPIError("Existing active conditional/TP-SL orders found; refusing a second entry")
+            raise ToobitAPIError("Existing account regular orders found; refusing a new entry")
+        if self.get_open_algo_orders(stop_category="STOP"):
+            raise ToobitAPIError("Existing account conditional entry orders found; refusing a new entry")
+
+        # Existing TP/SL orders protecting current positions are expected.
+        protected_keys = {(row.get("symbol"), row.get("side")) for row in open_positions}
+        orphan_protection = [
+            order for order in self.get_open_algo_orders(stop_category="STOP_PROFIT_LOSS")
+            if (order.get("symbol"), order.get("positionSide")) not in protected_keys
+        ]
+        if orphan_protection:
+            raise ToobitAPIError(
+                "Unmatched account TP/SL orders exist; refusing a new entry until reconciled"
+            )
         client_id = "bot-ioc-" + uuid.uuid4().hex[:24]
         body = {
             "symbol": symbol,
