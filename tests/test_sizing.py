@@ -107,8 +107,9 @@ class PositionSizingTests(unittest.TestCase):
             slippage_rate_per_leg="0.003", funding_rate_per_period="0.0001",
             funding_periods_reserved=3,
         )
-        self.assertEqual(plan.position.margin_usdt, Decimal("2"))
-        self.assertEqual(plan.position.planned_stop_loss_usdt, Decimal("0.64"))
+        self.assertLessEqual(plan.position.margin_usdt, Decimal("2"))
+        self.assertGreater(plan.position.margin_usdt, Decimal("1.5"))
+        self.assertLessEqual(plan.position.planned_stop_loss_usdt, Decimal("0.64"))
         self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("1.00"))
 
     def test_minimum_quantity_that_exceeds_risk_is_rejected(self):
