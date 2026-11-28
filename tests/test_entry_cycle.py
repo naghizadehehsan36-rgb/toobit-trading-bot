@@ -14,7 +14,7 @@ class EntryCycleTests(unittest.TestCase):
         ]), 2)
 
     @patch("scripts.run_entry_cycle.run_scan")
-    @patch("scripts.run_entry_cycle.secrets.choice", side_effect=["ETH-SWAP-USDT", "SHORT"])
+    @patch("scripts.run_entry_cycle.secrets.choice", side_effect=[{"symbol": "ETH-SWAP-USDT"}, "SHORT"])
     def test_one_shot_mode_randomizes_contract_and_direction_without_strategy_rules(self, choose, scan):
         scan.return_value = {
             "best_signal": None,
