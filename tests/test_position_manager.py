@@ -30,19 +30,19 @@ class PositionManagerTests(unittest.TestCase):
         self.client.get_contract.return_value = {
             "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1"}]
         }
-        self.client.get_mark_price.return_value = Decimal("110")
+        self.client.get_mark_price.side_effect = lambda symbol: Decimal("110") if symbol == "BTC-SWAP-USDT" else Decimal("113")
         self.client.set_position_stop_loss.return_value = {"verified": True}
-        self.client.get_open_algo_orders.return_value = [{
-            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+        self.client.get_open_algo_orders.side_effect = lambda symbol, stop_category: [{
+            "symbol": symbol, "positionSide": "LONG",
             "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
             "status": "ORDER_NEW", "triggerBy": "MARK_PRICE", "stopPrice": "96.8",
         }]
 
-    def _seed_state(self):
+    def _seed_state(self, symbol="BTC-SWAP-USDT", side="LONG", entry="100"):
         from toobit.position_state import create_position_state, save_position_state
         state = create_position_state(
-            symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
-            entry_price="100", opened_at_ms=1700000000000,
+            symbol=symbol, side=side, quantity_contracts="1",
+            entry_price=entry, opened_at_ms=1700000000000,
         )
         save_position_state(self.position_path, state)
 
@@ -67,7 +67,7 @@ class PositionManagerTests(unittest.TestCase):
             )
         self.client.set_position_stop_loss.assert_not_called()
 
-    def test_daily_limit_blocks_new_entries_and_does_not_cancel_protective_stop(self):
+    def test_daily_limit_blocks_entries_but_keeps_managing_open_position(self):
         self._seed_state()
         self.client.get_daily_risk_snapshot.return_value = {
             "realized_pnl_usdt": Decimal("-6.0"),
@@ -76,26 +76,43 @@ class PositionManagerTests(unittest.TestCase):
             "funding_paid_usdt": Decimal("0"),
         }
         self.position["unrealizedPnL"] = "0"
-        self.client.get_futures_positions.side_effect = [[self.position], []]
-        self.client.close_position_with_ioc_and_preserve_stop.return_value = {
-            "closed": True, "canceledStops": ["sl-1"],
-        }
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
         )
         self.assertTrue(result["daily_loss_limit_hit"])
         self.assertFalse(result["new_entries_allowed"])
-        self.assertFalse(result["position_open"])
-        self.assertTrue(result["emergency_close"]["closed"])
-        self.client.close_position_with_ioc_and_preserve_stop.assert_called_once_with(
-            "BTC-SWAP-USDT", "LONG", allow_live_close=True,
-        )
+        self.assertTrue(result["position_open"])
+        self.assertFalse(result["controlled_close_required"])
+        self.client.close_position_with_ioc_and_preserve_stop.assert_not_called()
         self.client.flash_close_position.assert_not_called()
 
-    def test_multiple_open_positions_fail_closed(self):
+    def test_two_positions_are_managed_with_independent_state_and_stops(self):
+        self._seed_state("BTC-SWAP-USDT")
+        self._seed_state("ETH-SWAP-USDT")
+        second = dict(self.position, symbol="ETH-SWAP-USDT", unrealizedPnL="13")
+        self.client.get_futures_positions.return_value = [self.position, second]
+        result = manage_position_once(
+            self.client, position_state_path=self.position_path,
+            daily_state_path=self.daily_path, timestamp_ms=1800000000000,
+        )
+        self.assertEqual(result["open_position_count"], 2)
+        self.assertEqual(
+            {item["symbol"] for item in result["managed_positions"]},
+            {"BTC-SWAP-USDT", "ETH-SWAP-USDT"},
+        )
+        self.assertEqual(self.client.set_position_stop_loss.call_count, 2)
+        from toobit.position_state import load_position_states
+        states = load_position_states(self.position_path)
+        self.assertEqual(len(states), 2)
+        self.assertEqual(Decimal(states["BTC-SWAP-USDT|LONG"]["peak_roi_percent"]), Decimal("70"))
+        self.assertEqual(Decimal(states["ETH-SWAP-USDT|LONG"]["peak_roi_percent"]), Decimal("130"))
+
+    def test_more_than_two_open_positions_fail_closed(self):
         self._seed_state()
-        self.client.get_futures_positions.return_value = [self.position, dict(self.position, symbol="ETH-SWAP-USDT")]
+        second = dict(self.position, symbol="ETH-SWAP-USDT")
+        third = dict(self.position, symbol="SOL-SWAP-USDT")
+        self.client.get_futures_positions.return_value = [self.position, second, third]
         with self.assertRaises(PositionManagementError):
             manage_position_once(
                 self.client, position_state_path=self.position_path,
