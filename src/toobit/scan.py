@@ -93,11 +93,14 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             bid = _decimal(book["b"][0][0], "best bid")
             ask = _decimal(book["a"][0][0], "best ask")
             symbol_server_time = int(time.time() * 1000) + clock_offset_ms
+            book_time_ms = int(book["t"])
+            if abs(symbol_server_time - book_time_ms) > 2_000:
+                raise ValueError("order-book exchange timestamp is stale")
             candles = parse_candles(rows5, server_time_ms=symbol_server_time)
             found = analyze_symbol(
                 symbol=symbol, candles=candles, server_time_ms=symbol_server_time,
                 volume_24h_usdt=turnover, best_bid=bid, best_ask=ask,
-                book_time_ms=symbol_server_time,
+                book_time_ms=book_time_ms,
                 diagnostics={"symbol_filter_rejections": rejections},
             )
             candidates.extend(found)
