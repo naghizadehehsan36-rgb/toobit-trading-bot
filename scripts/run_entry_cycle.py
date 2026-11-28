@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import time
 from decimal import Decimal
 from typing import Any
@@ -46,12 +47,20 @@ def count_open_positions(positions: list[dict[str, Any]]) -> int:
 
 def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     api = client or ToobitFuturesClient()
-    report = run_scan(api)
     one_shot_test_requested = os.getenv("TOOBIT_ONE_SHOT_TEST_ENTRY", "").lower() == "true"
+    report = run_scan(api, random_test_mode=one_shot_test_requested)
     candidate = report.get("best_signal")
     if one_shot_test_requested:
-        test_candidates = report.get("test_entry_candidates") or []
-        candidate = test_candidates[0] if test_candidates else None
+        random_candidates = report.get("random_test_entry_candidates") or []
+        if random_candidates:
+            selected = secrets.choice(random_candidates)
+            candidate = {
+                "symbol": selected["symbol"],
+                "side": secrets.choice(["LONG", "SHORT"]),
+                "selection_reason": "uniform random selection from active USDT-M contracts; direction independently randomized",
+            }
+        else:
+            candidate = None
     # Live mode requires both explicit repository gates and both API credentials.
     auto_entry_enabled = os.getenv("TOOBIT_AUTO_ENTRY_ENABLED", "").lower() == "true"
     live_trading_enabled = os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() == "true"
@@ -106,9 +115,10 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     side = str(candidate["side"]).upper()
     if side not in {"LONG", "SHORT"}:
         raise RuntimeError("Invalid signal direction")
-    signal_time = int(candidate["signal_candle_open_time"])
-    if now_ms - signal_time > 600_000:
-        raise RuntimeError("Signal is older than the permitted one-candle freshness window")
+    if not one_shot_test_requested:
+        signal_time = int(candidate["signal_candle_open_time"])
+        if now_ms - signal_time > 600_000:
+            raise RuntimeError("Signal is older than the permitted one-candle freshness window")
 
     # Recheck the account-wide open-position cap before sizing/configuration.
     positions = api.get_futures_positions()
