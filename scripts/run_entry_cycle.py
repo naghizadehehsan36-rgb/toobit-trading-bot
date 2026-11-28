@@ -16,10 +16,14 @@ from toobit.leverage import tiers_from_risk_limits
 from toobit.market_data import ToobitMarketData
 from toobit.scan import run_scan
 from toobit.sizing import contract_quantity_rules, calculate_cost_aware_position_plan
+from toobit.daily_risk import (
+    DEFAULT_DAILY_LOSS_LIMIT, daily_loss_limit_hit, daily_net_pnl,
+    new_daily_state, update_daily_snapshot, utc_day_key,
+)
 
 
-# $1.00 maximum all-in risk: stop loss <= $0.64 plus calculated costs (up to $0.36).
-RISK_CAP = Decimal("1.00")
+# $1.25 all-in risk ceiling matches the daily loss lock; stop loss <= $0.64 plus calculated costs.
+RISK_CAP = Decimal("1.25")
 MAX_MARGIN_FRACTION = Decimal("0.20")
 TARGET_POSITION_MARGIN_USDT = Decimal("2.00")
 MAX_POSITION_MARGIN_USDT = Decimal("2.00")
@@ -70,11 +74,25 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     if not credentials_available:
         raise RuntimeError("Live entry enabled but API credentials are unavailable")
 
+    # Reconcile the UTC-day loss limit before any live entry attempt. Fail closed
+    # if account PnL cannot be fetched or validated.
+    now_ms = int(time.time() * 1000)
+    daily_snapshot = api.get_daily_risk_snapshot(timestamp_ms=now_ms)
+    daily_state = update_daily_snapshot(
+        new_daily_state(utc_day_key(now_ms)), **daily_snapshot,
+    )
+    current_daily_pnl = daily_net_pnl(daily_state)
+    if daily_loss_limit_hit(daily_state, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT):
+        result["mode"] = "DAILY_RISK_LOCKED"
+        result["reason"] = "Daily loss limit reached; new entries are blocked"
+        result["daily_net_pnl_usdt"] = str(current_daily_pnl)
+        result["daily_loss_limit_usdt"] = str(DEFAULT_DAILY_LOSS_LIMIT)
+        return result
+
     symbol = str(candidate["symbol"])
     side = str(candidate["side"]).upper()
     if side not in {"LONG", "SHORT"}:
         raise RuntimeError("Invalid signal direction")
-    now_ms = int(time.time() * 1000)
     signal_time = int(candidate["signal_candle_open_time"])
     if now_ms - signal_time > 600_000:
         raise RuntimeError("Signal is older than the permitted one-candle freshness window")
