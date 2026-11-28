@@ -105,7 +105,8 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             # Explicit one-shot test candidates bypass only the +/-10% momentum
             # threshold. Contract status, USDT quote, turnover, closed-candle
             # integrity, spread, book, and all execution/account/risk gates remain.
-            if len(candles) >= 7 and turnover > Decimal("1000000"):
+            spread_pct = (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100")
+            if len(candles) >= 7 and turnover > Decimal("1000000") and spread_pct <= Decimal("0.15"):
                 move_pct = (candles[-1].close / candles[-7].close - Decimal("1")) * Decimal("100")
                 if move_pct != 0:
                     test_entry_candidates.append({
@@ -114,7 +115,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
                         "score": abs(move_pct),
                         "price_move_30m_pct": move_pct,
                         "volume_24h_usdt": turnover,
-                        "spread_pct": (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100"),
+                        "spread_pct": spread_pct,
                         "reference_close_30m_ago": candles[-7].close,
                         "latest_closed_price": candles[-1].close,
                         "executable_price": ask if move_pct > 0 else bid,
