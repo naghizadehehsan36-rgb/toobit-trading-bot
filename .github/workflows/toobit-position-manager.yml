@@ -27,20 +27,21 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Locate previous position state
+      - name: Locate previous unified bot state
         id: previous_state
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/find_previous_position_artifact.py
 
-      - name: Restore previous position state
+      - name: Restore previous unified bot state
         if: steps.previous_state.outputs.run_id != ''
         uses: actions/download-artifact@v8
         with:
-          name: position-state
+          name: bot-state
           path: .state
           run-id: ${{ steps.previous_state.outputs.run_id }}
           github-token: ${{ github.token }}
+        continue-on-error: false
 
       - name: Reconcile position and enforce risk controls
         env:
@@ -53,11 +54,11 @@ jobs:
           TOOBIT_DAILY_STATE_PATH: .state/daily_risk.json
         run: python scripts/manage_position_once.py
 
-      - name: Persist position and daily risk state
+      - name: Persist unified bot state
         if: always() && hashFiles('.state/**') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: position-state
+          name: bot-state
           path: .state/
           retention-days: 30
           if-no-files-found: error
