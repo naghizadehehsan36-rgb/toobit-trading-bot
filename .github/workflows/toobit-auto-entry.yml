@@ -43,6 +43,13 @@ jobs:
           github-token: ${{ github.token }}
         continue-on-error: true
 
+      - name: Initialize OI history for first run or missing artifact
+        run: |
+          mkdir -p .state
+          if [ ! -f .state/open_interest.json ]; then
+            printf '{"version":1,"samples":[]}\n' > .state/open_interest.json
+          fi
+
       - name: Run signal-to-entry cycle
         env:
           PYTHONPATH: src
