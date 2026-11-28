@@ -111,8 +111,8 @@ class PositionManagerTests(unittest.TestCase):
         from toobit.position_state import load_position_states
         states = load_position_states(self.position_path)
         self.assertEqual(len(states), 2)
-        self.assertEqual(states["BTC-SWAP-USDT|LONG"]["peak_roi_percent"], "70")
-        self.assertEqual(states["ETH-SWAP-USDT|LONG"]["peak_roi_percent"], "130")
+        self.assertEqual(Decimal(states["BTC-SWAP-USDT|LONG"]["peak_roi_percent"]), Decimal("70"))
+        self.assertEqual(Decimal(states["ETH-SWAP-USDT|LONG"]["peak_roi_percent"]), Decimal("130"))
 
     def test_more_than_two_open_positions_fail_closed(self):
         self._seed_state()
