@@ -52,8 +52,8 @@ class MarketAnalysisTests(unittest.TestCase):
             diagnostics=diagnostics,
         )
         self.assertEqual(result, [])
-        self.assertEqual(diagnostics["direction_filter_rejections"]["LONG:no_12_candle_breakout"], 1)
-        self.assertEqual(diagnostics["direction_filter_rejections"]["SHORT:no_12_candle_breakout"], 1)
+        self.assertEqual(diagnostics["direction_filter_rejections"]["LONG:no_9_candle_breakout"], 1)
+        self.assertEqual(diagnostics["direction_filter_rejections"]["SHORT:no_9_candle_breakout"], 1)
 
     def test_stale_order_book_is_rejected(self):
         rows = self.make_rows()

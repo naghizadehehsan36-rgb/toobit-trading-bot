@@ -48,8 +48,8 @@ def calculate_score(
     """Score a direction-specific candidate after hard filters have passed.
 
     5m/15m movement scores rise from the configured minimum to 3x minimum.
-    Volume score rises from 2x to 6x the prior-20-candle mean.
-    1h trend score rises from 0.5% to 2% in the candidate direction.
+    Volume score rises from 1.5x to 4.5x the prior-20-candle mean.
+    1h trend score rises from 0.3% to 1.5% in the candidate direction.
     """
     m5 = _decimal(min_move_5m_pct)
     m15 = _decimal(min_move_15m_pct)
@@ -57,8 +57,8 @@ def calculate_score(
         raise ValueError("minimum movement thresholds must be positive")
     r5 = linear_score(abs(_decimal(move_5m_pct)), m5, m5 * 3)
     r15 = linear_score(abs(_decimal(move_15m_pct)), m15, m15 * 3)
-    volume = linear_score(volume_ratio, Decimal("2"), Decimal("6"))
-    trend = linear_score(abs(_decimal(trend_1h_pct)), Decimal("0.5"), Decimal("2"))
+    volume = linear_score(volume_ratio, Decimal("1.5"), Decimal("4.5"))
+    trend = linear_score(abs(_decimal(trend_1h_pct)), Decimal("0.3"), Decimal("1.5"))
     total = (
         r5 * Decimal("0.30")
         + r15 * Decimal("0.30")
