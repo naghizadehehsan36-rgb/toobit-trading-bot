@@ -98,18 +98,18 @@ class PositionSizingTests(unittest.TestCase):
 
     def test_cost_aware_plan_obeys_two_usdt_margin_and_064_stop_cap(self):
         plan = calculate_cost_aware_position_plan(
-            symbol="TEST-SWAP-USDT", risk_budget_usdt="0.75",
+            symbol="TEST-SWAP-USDT", risk_budget_usdt="1.00",
             available_margin_usdt="100", max_margin_fraction="0.5",
-            max_position_margin_usdt="2", max_stop_loss_usdt="0.64",
+            target_margin_usdt="2", max_position_margin_usdt="2", max_stop_loss_usdt="0.64",
             entry_price="100", contract_multiplier="0.01", quantity_step="1",
             minimum_quantity="1", leverage_tiers=self.tiers,
             entry_fee_rate="0.0005", exit_fee_rate="0.0005",
             slippage_rate_per_leg="0.003", funding_rate_per_period="0.0001",
             funding_periods_reserved=3,
         )
-        self.assertLessEqual(plan.position.margin_usdt, Decimal("2"))
-        self.assertLessEqual(plan.position.planned_stop_loss_usdt, Decimal("0.64"))
-        self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("0.75"))
+        self.assertEqual(plan.position.margin_usdt, Decimal("2"))
+        self.assertEqual(plan.position.planned_stop_loss_usdt, Decimal("0.64"))
+        self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("1.00"))
 
     def test_minimum_quantity_that_exceeds_risk_is_rejected(self):
         with self.assertRaises(ValueError):
