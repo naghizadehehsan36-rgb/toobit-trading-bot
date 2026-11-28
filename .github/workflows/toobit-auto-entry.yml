@@ -1,0 +1,63 @@
+name: Toobit gated auto-entry cycle
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: toobit-auto-entry-cycle
+  cancel-in-progress: false
+
+jobs:
+  entry-cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore Open Interest history
+        id: previous_oi
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/find_previous_oi_artifact.py
+        continue-on-error: true
+
+      - name: Download previous OI state
+        if: steps.previous_oi.outputs.run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: bot-state
+          path: .state
+          run-id: ${{ steps.previous_oi.outputs.run_id }}
+          github-token: ${{ github.token }}
+        continue-on-error: true
+
+      - name: Run signal-to-entry cycle
+        env:
+          PYTHONPATH: src
+          TOOBIT_OI_STATE_PATH: .state/open_interest.json
+          TOOBIT_AUTO_ENTRY_ENABLED: ${{ vars.TOOBIT_AUTO_ENTRY_ENABLED }}
+          TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
+          TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
+          TOOBIT_API_SECRET: ${{ secrets.TOOBIT_API_SECRET }}
+        run: python scripts/run_entry_cycle.py
+
+      - name: Save Open Interest history
+        if: always() && hashFiles('.state/**') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: bot-state
+          path: .state/
+          retention-days: 30
+          if-no-files-found: error
