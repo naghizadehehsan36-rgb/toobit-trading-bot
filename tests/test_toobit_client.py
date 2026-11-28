@@ -11,6 +11,68 @@ class ToobitFuturesClientTests(unittest.TestCase):
     def setUp(self):
         self.client = ToobitFuturesClient(api_key="test-key", api_secret="test-secret")
 
+
+    def test_get_regular_order_includes_usdt_category(self):
+        self.client._request = Mock(return_value={
+            "data": {"symbol": "BTC-SWAP-USDT", "clientOrderId": "bot-test"}
+        })
+        result = self.client.get_regular_order(client_order_id="bot-test")
+        self.client._request.assert_called_once_with(
+            "GET", "/api/v2/futures/order",
+            {"origClientOrderId": "bot-test", "category": "USDT"}, signed=True
+        )
+        self.assertEqual(result["clientOrderId"], "bot-test")
+
+    def test_ioc_entry_posts_signed_query_parameters_not_json_body(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import os
+
+        self.client.get_daily_risk_snapshot = Mock(return_value={
+            "realized_pnl_usdt": Decimal("0"),
+            "unrealized_pnl_usdt": Decimal("0"),
+            "fees_usdt": Decimal("0"),
+            "funding_paid_usdt": Decimal("0"),
+        })
+        contract = {
+            "quoteAsset": "USDT", "inverse": False,
+            "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1",
+                         "minPrice": "0.1", "maxPrice": "1000000"}],
+            "contractMultiplier": "1",
+        }
+        self.client.get_contract = Mock(return_value=contract)
+        self.client.get_order_book_snapshot = Mock(return_value=(
+            {"b": [["99.9", "1000"]], "a": [["100", "1000"]]}, 100
+        ))
+        self.client.get_account_leverage = Mock(return_value={"marginType": "ISOLATED"})
+        self.client.get_futures_positions = Mock(return_value=[])
+        self.client.get_open_regular_orders = Mock(return_value=[])
+        self.client.get_open_algo_orders = Mock(return_value=[])
+        self.client.get_regular_order = Mock(return_value={
+            "symbol": "BTC-SWAP-USDT", "clientOrderId": "bot-ioc-test",
+            "side": "BUY", "positionSide": "LONG", "timeInForce": "IOC",
+            "type": "LIMIT", "status": "CANCELED", "origQty": "1",
+            "executedQty": "0", "avgPrice": "0", "price": "100",
+        })
+        plan = SimpleNamespace(
+            exchange_side="BUY", position_side="LONG", limit_price=Decimal("100"),
+            side="LONG",
+        )
+        with patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"}), patch("toobit.client.contract_quantity_rules", return_value=(Decimal("1"), Decimal("1"))), patch("toobit.client.build_ioc_limit_plan", return_value=plan), patch("toobit.client.uuid.uuid4") as uuid4, patch("toobit.client.time.monotonic", side_effect=[0, 0, 0.2]):
+            uuid4.return_value.hex = "test"
+            self.client._request = Mock(return_value={"code": 200, "data": {}})
+            result = self.client.place_ioc_limit_order(
+                symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
+                planned_total_risk_usdt="1", allow_live_order=True,
+            )
+        self.client._request.assert_called_once()
+        args, kwargs = self.client._request.call_args
+        self.assertEqual(args[0:2], ("POST", "/api/v2/futures/order"))
+        self.assertEqual(args[2]["symbol"], "BTC-SWAP-USDT")
+        self.assertEqual(args[2]["category"], "USDT")
+        self.assertTrue(kwargs["signed"])
+        self.assertEqual(result["executedQuantity"], Decimal("0"))
+
     def test_get_risk_limits_validates_and_sorts_tiers(self):
         self.client.get_contract = Mock(return_value={"symbol": "BTC-SWAP-USDT"})
         self.client._request = Mock(return_value=[
