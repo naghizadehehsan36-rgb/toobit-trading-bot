@@ -22,8 +22,8 @@ from toobit.daily_risk import (
 )
 
 
-# $1.25 all-in risk ceiling matches the daily loss lock; stop loss <= $0.64 plus calculated costs.
-RISK_CAP = Decimal("1.25")
+# $6.00 all-in per-trade risk ceiling; the independent initial-stop amount remains capped at $0.64.
+RISK_CAP = Decimal("6.00")
 MAX_MARGIN_FRACTION = Decimal("0.20")
 TARGET_POSITION_MARGIN_USDT = Decimal("2.00")
 MAX_POSITION_MARGIN_USDT = Decimal("2.00")
