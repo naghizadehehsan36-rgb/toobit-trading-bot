@@ -26,7 +26,7 @@ from .leverage import select_max_leverage
 from .execution_guard import build_ioc_limit_plan
 from .risk import stop_price_from_entry
 from .position_state import create_position_state, save_position_state
-from .daily_risk import daily_loss_limit_hit, new_daily_state, update_daily_snapshot, utc_day_key
+from .daily_risk import DEFAULT_DAILY_LOSS_LIMIT, daily_loss_limit_hit, new_daily_state, update_daily_snapshot, utc_day_key
 
 
 class ToobitAPIError(RuntimeError):
