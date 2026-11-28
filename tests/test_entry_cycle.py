@@ -14,15 +14,15 @@ class EntryCycleTests(unittest.TestCase):
         ]), 2)
 
     @patch("scripts.run_entry_cycle.run_scan")
-    def test_one_shot_mode_selects_safety_filtered_candidate_without_strategy_signal(self, scan):
-        candidate = {
-            "symbol": "ETH-SWAP-USDT",
-            "side": "SHORT",
-            "score": "0.4",
-            "price_move_30m_pct": "-0.4",
-            "signal_candle_open_time": int(time.time() * 1000),
+    @patch("scripts.run_entry_cycle.secrets.choice", side_effect=["ETH-SWAP-USDT", "SHORT"])
+    def test_one_shot_mode_randomizes_contract_and_direction_without_strategy_rules(self, choose, scan):
+        scan.return_value = {
+            "best_signal": None,
+            "random_test_entry_candidates": [
+                {"symbol": "BTC-SWAP-USDT"},
+                {"symbol": "ETH-SWAP-USDT"},
+            ],
         }
-        scan.return_value = {"best_signal": None, "test_entry_candidates": [candidate]}
         api = Mock()
         with patch.dict(os.environ, {
             "TOOBIT_AUTO_ENTRY_ENABLED": "false",
@@ -30,10 +30,13 @@ class EntryCycleTests(unittest.TestCase):
             "TOOBIT_ONE_SHOT_TEST_ENTRY": "true",
         }, clear=False):
             result = run_cycle(api)
-        self.assertEqual(result["selected_signal"], candidate)
+        self.assertEqual(result["selected_signal"]["symbol"], "ETH-SWAP-USDT")
+        self.assertEqual(result["selected_signal"]["side"], "SHORT")
         self.assertTrue(result["one_shot_test_entry_requested"])
         self.assertEqual(result["mode"], "PREVIEW_ONLY")
         self.assertEqual(result["entry_orders_sent"], 0)
+        scan.assert_called_once_with(api, random_test_mode=True)
+        self.assertEqual(choose.call_count, 2)
         api.place_ioc_entry_and_protect.assert_not_called()
         api.configure_leverage_for_plan.assert_not_called()
 
