@@ -67,7 +67,7 @@ class PositionManagerTests(unittest.TestCase):
             )
         self.client.set_position_stop_loss.assert_not_called()
 
-    def test_daily_limit_closes_position_and_preserves_stop_until_flat(self):
+    def test_daily_limit_blocks_entries_but_keeps_managing_open_position(self):
         self._seed_state()
         self.client.get_daily_risk_snapshot.return_value = {
             "realized_pnl_usdt": Decimal("-6.0"),
@@ -76,21 +76,15 @@ class PositionManagerTests(unittest.TestCase):
             "funding_paid_usdt": Decimal("0"),
         }
         self.position["unrealizedPnL"] = "0"
-        self.client.get_futures_positions.side_effect = [[self.position], []]
-        self.client.close_position_with_ioc_and_preserve_stop.return_value = {
-            "closed": True, "canceledStops": ["sl-1"],
-        }
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
         )
         self.assertTrue(result["daily_loss_limit_hit"])
         self.assertFalse(result["new_entries_allowed"])
-        self.assertFalse(result["position_open"])
-        self.assertTrue(result["emergency_close"]["closed"])
-        self.client.close_position_with_ioc_and_preserve_stop.assert_called_once_with(
-            "BTC-SWAP-USDT", "LONG", allow_live_close=True,
-        )
+        self.assertTrue(result["position_open"])
+        self.assertFalse(result["controlled_close_required"])
+        self.client.close_position_with_ioc_and_preserve_stop.assert_not_called()
         self.client.flash_close_position.assert_not_called()
 
     def test_two_positions_are_managed_with_independent_state_and_stops(self):
