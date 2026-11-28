@@ -14,7 +14,7 @@ class ScoringTests(unittest.TestCase):
         result = calculate_score(
             move_5m_pct="2", min_move_5m_pct="1",
             move_15m_pct="3", min_move_15m_pct="1.5",
-            volume_ratio="4", trend_1h_pct="1.25",
+            volume_ratio="3", trend_1h_pct="0.9",
         )
         self.assertEqual(result.r5, Decimal("50"))
         self.assertEqual(result.r15, Decimal("50"))
@@ -26,14 +26,14 @@ class ScoringTests(unittest.TestCase):
         result = calculate_score(
             move_5m_pct="3", min_move_5m_pct="1",
             move_15m_pct="4.5", min_move_15m_pct="1.5",
-            volume_ratio="6", trend_1h_pct="2",
+            volume_ratio="4.5", trend_1h_pct="1.5",
         )
         self.assertEqual(result.total, Decimal("100.00"))
 
-    def test_rank_filters_below_75_and_limits_to_ten(self):
+    def test_rank_filters_below_65_and_limits_to_ten(self):
         rows = [{"symbol": f"COIN{i}", "score": str(80 + i)} for i in range(12)]
-        rows += [{"symbol": "LOW", "score": "74.99"}]
-        ranked = rank_candidates(rows, limit=10, minimum_score="75")
+        rows += [{"symbol": "LOW", "score": "64.99"}]
+        ranked = rank_candidates(rows, limit=10, minimum_score="65")
         self.assertEqual(len(ranked), 10)
         self.assertEqual(ranked[0]["symbol"], "COIN11")
         self.assertNotIn("LOW", [row["symbol"] for row in ranked])
