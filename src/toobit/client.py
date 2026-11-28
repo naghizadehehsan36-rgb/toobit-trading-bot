@@ -341,25 +341,45 @@ class ToobitFuturesClient:
         return {"exchangeResponse": result, "verifiedOrder": verified[0], "verified": True}
 
     def get_risk_limits(self, symbol: str) -> list[dict[str, Any]]:
+        """Accept Toobit's quantity-based and value-based tier response schemas."""
         self.get_contract(symbol)
         data = self._request("GET", "/api/v1/futures/riskLimits", {"symbol": symbol})
         if not isinstance(data, list) or not data:
             raise ToobitAPIError(f"No risk-limit tiers returned for {symbol}; refusing to guess leverage")
         tiers: list[dict[str, Any]] = []
+        boundary_schema: str | None = None
         for row in data:
             try:
                 level = int(row["level"])
                 max_leverage = int(row["maxLeverage"])
-                quantity = str(row["quantity"])
+                has_quantity = row.get("quantity") is not None
+                has_value = row.get("value") is not None
+                if has_quantity == has_value:
+                    raise ValueError("exactly one of quantity or value is required")
+                schema = "quantity" if has_quantity else "value"
+                if boundary_schema is not None and schema != boundary_schema:
+                    raise ValueError("mixed quantity/value tier boundaries")
+                boundary_schema = schema
+                boundary = str(row["quantity"] if has_quantity else row["value"])
                 initial_margin = str(row["initialMargin"])
                 maintenance_margin = str(row["maintainMargin"])
-            except (KeyError, TypeError, ValueError) as exc:
+                numeric = [Decimal(boundary), Decimal(initial_margin), Decimal(maintenance_margin)]
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                 raise ToobitAPIError(f"Malformed risk tier for {symbol}: {row!r}") from exc
-            if level < 1 or max_leverage < 1:
+            if (
+                level < 1 or max_leverage < 1
+                or any(not value.is_finite() for value in numeric)
+                or numeric[0] <= 0 or numeric[1] <= 0 or numeric[2] < 0
+            ):
                 raise ToobitAPIError(f"Invalid risk tier for {symbol}: {row!r}")
-            tiers.append({"level": level, "quantity": quantity, "maxLeverage": max_leverage, "initialMargin": initial_margin, "maintainMargin": maintenance_margin})
-        return sorted(tiers, key=lambda tier: tier["level"])
-
+            tiers.append({
+                "level": level, schema: boundary, "maxLeverage": max_leverage,
+                "initialMargin": initial_margin, "maintainMargin": maintenance_margin,
+            })
+        tiers.sort(key=lambda tier: tier["level"])
+        if any(tiers[i]["level"] != tiers[i - 1]["level"] + 1 for i in range(1, len(tiers))):
+            raise ToobitAPIError(f"Risk tier levels are not consecutive for {symbol}")
+        return tiers
     def set_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
         if not isinstance(leverage, int) or leverage < 1:
             raise ValueError("leverage must be a positive integer")
