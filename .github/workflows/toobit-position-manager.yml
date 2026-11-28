@@ -27,17 +27,17 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Locate previous unified bot state
+      - name: Locate previous position state
         id: previous_state
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/find_previous_position_artifact.py
 
-      - name: Restore previous unified bot state
+      - name: Restore previous position state
         if: steps.previous_state.outputs.run_id != ''
         uses: actions/download-artifact@v8
         with:
-          name: bot-state
+          name: ${{ steps.previous_state.outputs.artifact_name }}
           path: .state
           run-id: ${{ steps.previous_state.outputs.run_id }}
           github-token: ${{ github.token }}
