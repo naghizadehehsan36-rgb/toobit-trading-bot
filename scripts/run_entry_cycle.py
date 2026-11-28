@@ -28,6 +28,7 @@ MAX_MARGIN_FRACTION = Decimal("0.20")
 TARGET_POSITION_MARGIN_USDT = Decimal("2.00")
 MAX_POSITION_MARGIN_USDT = Decimal("2.00")
 MAX_STOP_LOSS_USDT = Decimal("0.64")
+MAX_OPEN_POSITIONS = 2
 FUNDING_PERIODS_RESERVED = 3
 
 
@@ -36,6 +37,11 @@ def _d(value: Any, name: str) -> Decimal:
     if not result.is_finite():
         raise ValueError(f"Invalid {name}")
     return result
+
+
+def count_open_positions(positions: list[dict[str, Any]]) -> int:
+    """Count every non-zero long or short position returned by the account API."""
+    return sum(1 for row in positions if abs(_d(row.get("position", "0"), "position")) > 0)
 
 
 def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
@@ -97,10 +103,13 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     if now_ms - signal_time > 600_000:
         raise RuntimeError("Signal is older than the permitted one-candle freshness window")
 
-    # Recheck account-wide single-position rule before sizing/configuration.
+    # Recheck the account-wide open-position cap before sizing/configuration.
     positions = api.get_futures_positions()
-    if any(_d(row.get("position", "0"), "position") > 0 for row in positions):
-        result["reason"] = "Account already has a position; maximum-one-position rule"
+    open_count = count_open_positions(positions)
+    result["open_positions"] = open_count
+    result["max_open_positions"] = MAX_OPEN_POSITIONS
+    if open_count >= MAX_OPEN_POSITIONS:
+        result["reason"] = "Account already has the maximum two open positions; new entries are blocked"
         return result
 
     contract = api.get_contract(symbol)
