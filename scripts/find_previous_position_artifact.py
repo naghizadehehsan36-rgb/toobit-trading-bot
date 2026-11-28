@@ -1,4 +1,4 @@
-"""Find the latest state artifact, preferring the manager's unified snapshot."""
+"""Find the latest unified bot-state artifact, including entry-created positions."""
 from __future__ import annotations
 import json, os, sys, urllib.request, urllib.error
 
