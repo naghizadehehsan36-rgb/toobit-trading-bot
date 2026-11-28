@@ -16,7 +16,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: toobit-auto-entry-cycle
+  group: toobit-account-state
   cancel-in-progress: false
 
 jobs:
