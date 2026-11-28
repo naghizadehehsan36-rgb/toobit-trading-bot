@@ -103,6 +103,15 @@ def calculate_position_plan(
             rounded = (tier_quantity / step).to_integral_value(rounding=ROUND_DOWN) * step
             if rounded >= minimum_valid_quantity:
                 candidates.append(rounded)
+            # Also test the largest step-valid quantity strictly below each
+            # tier's exclusive upper boundary; exact-boundary leverage can drop.
+            if tier.max_notional is not None:
+                boundary_units = (
+                    tier.max_notional / (entry * multiplier * step)
+                ).to_integral_value(rounding=ROUND_CEILING)
+                below_boundary = (boundary_units - 1) * step
+                if below_boundary >= minimum_valid_quantity:
+                    candidates.append(below_boundary)
         valid_candidates = []
         for candidate_quantity in set(candidates):
             candidate_notional = candidate_quantity * multiplier * entry
@@ -189,29 +198,80 @@ def calculate_cost_aware_position_plan(
     total_risk = dec(risk_budget_usdt, "risk_budget_usdt")
     if total_risk <= 0:
         raise ValueError("risk_budget_usdt must be positive")
-    position = calculate_position_plan(
-        symbol=symbol, risk_budget_usdt=total_risk,
-        available_margin_usdt=available_margin_usdt,
-        max_margin_fraction=max_margin_fraction,
-        target_margin_usdt=target_margin_usdt,
-        max_position_margin_usdt=max_position_margin_usdt,
-        max_stop_loss_usdt=max_stop_loss_usdt,
-        entry_price=entry_price,
-        contract_multiplier=contract_multiplier, quantity_step=quantity_step,
-        minimum_quantity=minimum_quantity, leverage_tiers=leverage_tiers,
-        initial_stop_roi_percent=initial_stop_roi_percent,
-    )
-    costs = calculate_cost_budget(
-        risk_budget_usdt=total_risk,
-        position_notional_usdt=position.notional_usdt,
-        leverage=position.leverage,
-        entry_fee_rate=entry_fee_rate, exit_fee_rate=exit_fee_rate,
-        slippage_rate_per_leg=slippage_rate_per_leg,
-        funding_rate_per_period=funding_rate_per_period,
-        funding_periods_reserved=funding_periods_reserved,
-        initial_stop_roi_percent=initial_stop_roi_percent,
-    )
-    all_in = position.planned_stop_loss_usdt + costs.total_reserved_costs_usdt
-    if all_in > total_risk:
-        raise ValueError("Exchange minimum quantity exceeds the all-in risk budget and cost reserves")
-    return CostAwarePositionPlan(position, costs, all_in)
+    def evaluate(target: Decimal | None) -> CostAwarePositionPlan | None:
+        try:
+            position = calculate_position_plan(
+                symbol=symbol, risk_budget_usdt=total_risk,
+                available_margin_usdt=available_margin_usdt,
+                max_margin_fraction=max_margin_fraction,
+                target_margin_usdt=target,
+                max_position_margin_usdt=max_position_margin_usdt,
+                max_stop_loss_usdt=max_stop_loss_usdt,
+                entry_price=entry_price,
+                contract_multiplier=contract_multiplier, quantity_step=quantity_step,
+                minimum_quantity=minimum_quantity, leverage_tiers=leverage_tiers,
+                initial_stop_roi_percent=initial_stop_roi_percent,
+            )
+        except ValueError as exc:
+            if target is not None and (
+                "target margin budget" in str(exc)
+                or "per-position margin cap" in str(exc)
+                or "per-trade stop-loss cap" in str(exc)
+                or "approved risk or margin budget" in str(exc)
+            ):
+                return None
+            raise
+        try:
+            costs = calculate_cost_budget(
+                risk_budget_usdt=total_risk,
+                position_notional_usdt=position.notional_usdt,
+                leverage=position.leverage,
+                entry_fee_rate=entry_fee_rate, exit_fee_rate=exit_fee_rate,
+                slippage_rate_per_leg=slippage_rate_per_leg,
+                funding_rate_per_period=funding_rate_per_period,
+                funding_periods_reserved=funding_periods_reserved,
+                initial_stop_roi_percent=initial_stop_roi_percent,
+            )
+        except ValueError as exc:
+            if "exceeds total risk budget" in str(exc):
+                return None
+            raise
+        all_in = position.planned_stop_loss_usdt + costs.total_reserved_costs_usdt
+        if all_in > total_risk:
+            return None
+        return CostAwarePositionPlan(position, costs, all_in)
+
+    minimum_plan = evaluate(None)
+    if minimum_plan is None:
+        raise ValueError("Exchange minimum quantity exceeds the all-in risk budget")
+    if target_margin_usdt is None:
+        return minimum_plan
+
+    target = dec(target_margin_usdt, "target_margin_usdt")
+    available = dec(available_margin_usdt, "available_margin_usdt")
+    fraction = dec(max_margin_fraction, "max_margin_fraction")
+    upper = min(target, available * fraction)
+    if max_position_margin_usdt is not None:
+        upper = min(upper, dec(max_position_margin_usdt, "max_position_margin_usdt"))
+    lower = minimum_plan.position.margin_usdt
+    if upper < lower:
+        raise ValueError("Exchange minimum quantity exceeds the target margin budget")
+
+    highest = evaluate(upper)
+    if highest is not None:
+        return highest
+
+    # Cost-aware binary search finds the largest feasible margin below target
+    # instead of rejecting an otherwise valid contract outright.
+    best = minimum_plan
+    low, high = lower, upper
+    for _ in range(32):
+        midpoint = (low + high) / Decimal("2")
+        candidate = evaluate(midpoint)
+        if candidate is not None:
+            if candidate.position.margin_usdt >= best.position.margin_usdt:
+                best = candidate
+            low = midpoint
+        else:
+            high = midpoint
+    return best
