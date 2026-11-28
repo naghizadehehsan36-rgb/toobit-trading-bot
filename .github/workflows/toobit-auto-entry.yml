@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      one_shot_test_entry:
+        description: "Open at most one real test position using a safety-filtered contract (still subject to all risk gates)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,6 +61,7 @@ jobs:
           PYTHONPATH: src
           TOOBIT_OI_STATE_PATH: .state/open_interest.json
           TOOBIT_AUTO_ENTRY_ENABLED: ${{ vars.TOOBIT_AUTO_ENTRY_ENABLED }}
+          TOOBIT_ONE_SHOT_TEST_ENTRY: ${{ github.event_name == 'workflow_dispatch' && inputs.one_shot_test_entry == true && 'true' || 'false' }}
           TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
           TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
           TOOBIT_API_SECRET: ${{ secrets.TOOBIT_API_SECRET }}

@@ -38,7 +38,7 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
-def run_scan(client: ToobitFuturesClient | None = None) -> dict:
+def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: bool = False) -> dict:
     api = client or ToobitFuturesClient()
     market = ToobitMarketData(api)
     first_server_time = market.server_time()
@@ -50,6 +50,18 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
         and row.get("inverse") is False and row.get("quoteAsset") == "USDT"
         and isinstance(row.get("symbol"), str)
     }
+
+    # Manual one-shot test mode deliberately bypasses market-signal, turnover,
+    # spread, candle, and order-book selection rules. It only enumerates
+    # exchange-listed, currently trading USDT-margined linear contracts.
+    if random_test_mode:
+        return _json_safe({
+            "mode": "RANDOM_TEST_SELECTION",
+            "eligible_contracts": len(contracts),
+            "random_test_entry_candidates": [{"symbol": symbol} for symbol in sorted(contracts)],
+            "entry_orders_sent": 0,
+            "note": "Random test selection only; execution/account/risk and exchange validity safeguards are enforced downstream.",
+        })
     tickers = market.contract_tickers_24h()
     if contracts and not tickers:
         raise ToobitAPIError("24h ticker feed returned no rows; safe mode")
@@ -72,6 +84,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
     universe.sort(key=lambda item: item[1], reverse=True)
 
     candidates: list[dict] = []
+    test_entry_candidates: list[dict] = []
     rejections: Counter[str] = Counter()
     failures = 0
     failure_reasons: Counter[str] = Counter()
@@ -92,14 +105,38 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
             bid = _decimal(book["b"][0][0], "best bid")
             ask = _decimal(book["a"][0][0], "best ask")
             symbol_server_time = int(time.time() * 1000) + clock_offset_ms
+            book_time_ms = int(book["t"])
+            if abs(symbol_server_time - book_time_ms) > 2_000:
+                raise ValueError("order-book exchange timestamp is stale")
             candles = parse_candles(rows5, server_time_ms=symbol_server_time)
             found = analyze_symbol(
                 symbol=symbol, candles=candles, server_time_ms=symbol_server_time,
                 volume_24h_usdt=turnover, best_bid=bid, best_ask=ask,
-                book_time_ms=symbol_server_time,
+                book_time_ms=book_time_ms,
                 diagnostics={"symbol_filter_rejections": rejections},
             )
             candidates.extend(found)
+
+            # Explicit one-shot test candidates bypass only the +/-10% momentum
+            # threshold. Contract status, USDT quote, turnover, closed-candle
+            # integrity, spread, book, and all execution/account/risk gates remain.
+            spread_pct = (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100")
+            if len(candles) >= 7 and turnover > Decimal("1000000") and spread_pct <= Decimal("0.15"):
+                move_pct = (candles[-1].close / candles[-7].close - Decimal("1")) * Decimal("100")
+                if move_pct != 0:
+                    test_entry_candidates.append({
+                        "symbol": symbol,
+                        "side": "LONG" if move_pct > 0 else "SHORT",
+                        "score": abs(move_pct),
+                        "price_move_30m_pct": move_pct,
+                        "volume_24h_usdt": turnover,
+                        "spread_pct": spread_pct,
+                        "reference_close_30m_ago": candles[-7].close,
+                        "latest_closed_price": candles[-1].close,
+                        "executable_price": ask if move_pct > 0 else bid,
+                        "signal_candle_open_time": candles[-1].open_time,
+                        "selection_reason": "one-shot test: direction follows sign of last closed 30m move",
+                    })
         except (ValueError, ToobitAPIError, KeyError, TypeError) as exc:
             failures += 1
             failure_reasons[f"{type(exc).__name__}: {str(exc)[:120]}"] += 1
@@ -133,6 +170,7 @@ def run_scan(client: ToobitFuturesClient | None = None) -> dict:
         "long_candidates": longs,
         "short_candidates": shorts,
         "best_signal": ranked[0] if ranked else None,
+        "test_entry_candidates": _json_safe(sorted(test_entry_candidates, key=lambda r: r["score"], reverse=True)[:10]),
         "entry_orders_sent": 0,
         "note": "Read-only scan. Only the two requested momentum criteria select signals; data validation, spread, account, sizing, order-book depth, and stop-loss controls remain execution safeguards.",
     })

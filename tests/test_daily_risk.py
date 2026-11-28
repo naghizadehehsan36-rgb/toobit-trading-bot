@@ -22,14 +22,14 @@ class DailyRiskTests(unittest.TestCase):
 
     def test_daily_loss_includes_realized_unrealized_fees_and_funding(self):
         state = update_daily_snapshot(
-            new_daily_state("2026-11-28"), realized_pnl_usdt="-0.7",
-            unrealized_pnl_usdt="-0.3", fees_usdt="0.1", funding_paid_usdt="0.05",
+            new_daily_state("2026-11-28"), realized_pnl_usdt="-4.0",
+            unrealized_pnl_usdt="-1.5", fees_usdt="0.2", funding_paid_usdt="0.1",
         )
-        self.assertEqual(daily_net_pnl(state), Decimal("-1.15"))
+        self.assertEqual(daily_net_pnl(state), Decimal("-5.8"))
         self.assertFalse(daily_loss_limit_hit(state))
         state = update_daily_snapshot(
-            state, realized_pnl_usdt="-0.8", unrealized_pnl_usdt="-0.3",
-            fees_usdt="0.1", funding_paid_usdt="0.05",
+            state, realized_pnl_usdt="-4.2", unrealized_pnl_usdt="-1.5",
+            fees_usdt="0.2", funding_paid_usdt="0.1",
         )
         self.assertTrue(daily_loss_limit_hit(state))
 
