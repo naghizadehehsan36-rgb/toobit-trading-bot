@@ -68,3 +68,25 @@ The `Python tests` GitHub Actions workflow runs the unit-test suite on pushes to
 ## Live trading status
 
 The five-minute gated entry cycle, IOC order placement, immediate MARK_PRICE stop protection, persisted position state, and scheduled position manager are implemented in code. Whether live entry is actually enabled depends on the repository variables and protected API secrets; their current values were not inspected in this change. Unit and mocked integration tests cannot substitute for a carefully monitored live-position validation. Do not weaken the 6.00 USDT all-in per-trade risk cap, 2.00 USDT target/maximum position-margin cap, 0.64 USDT stop-loss cap, 6.00 USDT daily loss limit, account-wide maximum-two-open-positions invariant, isolated-margin requirement, 0.30% IOC slippage cap, 3× depth requirement, or exchange-side MARK_PRICE stop verification merely to hit a weekly trade-count target.
+
+
+### One-shot live test entry (manual dispatch only)
+
+The `Toobit gated auto-entry cycle` workflow exposes an opt-in
+`one_shot_test_entry` checkbox for manual `workflow_dispatch` runs. Leave it
+unchecked for normal signal-based operation. When explicitly checked, the
+cycle selects the highest-absolute-momentum contract from the scanner's
+validated test-candidate list and chooses LONG/SHORT from the sign of the last
+fully closed 30-minute move. This bypasses only the strategy's +/-10% entry
+threshold; it does not bypass contract status, USDT quote, >1,000,000 USDT
+turnover, closed-candle/data integrity, order-book/spread, daily-loss,
+available-margin, two-position, risk-tier, sizing, IOC slippage, or
+exchange-side MARK_PRICE stop-protection checks. If no valid candidate exists,
+no order is sent. The cycle attempts at most one entry order per workflow run.
+The workflow's scheduled runs always set this test flag to false.
+
+A successful fill is handed to the existing position-state and position-manager
+flow and is managed under the normal ROI stop/trailing rules. The manual
+workflow must be dispatched only once for the requested test; do not click
+Run workflow a second time if the first run's outcome is delayed or ambiguous.
+Reconcile the Toobit account and workflow logs first.
