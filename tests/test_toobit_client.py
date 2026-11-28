@@ -156,6 +156,8 @@ class ToobitFuturesClientTests(unittest.TestCase):
             stop_roi_percent=Decimal("-32"),
         )
         self.client.get_futures_positions = Mock(return_value=[])
+        self.client.get_open_regular_orders = Mock(return_value=[])
+        self.client.get_open_algo_orders = Mock(return_value=[])
         self.client.get_account_leverage = Mock(side_effect=[
             {"symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "ISOLATED"},
             {"symbolId": "BTC-SWAP-USDT", "leverage": "5", "marginType": "ISOLATED"},
@@ -169,20 +171,61 @@ class ToobitFuturesClientTests(unittest.TestCase):
         self.assertEqual(result["tierMaximum"], 10)
         self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 5)
 
-    def test_configure_leverage_refuses_cross_margin(self):
+    def test_configure_leverage_switches_cross_to_isolated_and_verifies(self):
         plan = PositionPlan(
             leverage=5, quantity_contracts=Decimal("1"), notional_usdt=Decimal("100"),
             margin_usdt=Decimal("20"), planned_stop_loss_usdt=Decimal("6.4"),
             stop_roi_percent=Decimal("-32"),
         )
         self.client.get_futures_positions = Mock(return_value=[])
+        self.client.get_open_regular_orders = Mock(return_value=[])
+        self.client.get_open_algo_orders = Mock(return_value=[])
+        self.client.get_account_leverage = Mock(side_effect=[
+            {"symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "CROSS"},
+            {"symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "ISOLATED"},
+            {"symbolId": "BTC-SWAP-USDT", "leverage": "5", "marginType": "ISOLATED"},
+        ])
+        self.client._request = Mock(return_value={
+            "code": 200, "symbolId": "BTC-SWAP-USDT", "marginType": "ISOLATED"
+        })
+        self.client.get_mark_price = Mock(return_value=Decimal("50000"))
+        self.client.get_leverage_tiers = Mock(return_value=[
+            LeverageTier(Decimal("0"), None, 10)
+        ])
+        self.client.set_leverage = Mock(return_value={
+            "symbolId": "BTC-SWAP-USDT", "leverage": 5
+        })
+        result = self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
+        self.client._request.assert_called_once_with(
+            "POST", "/api/v1/futures/marginType",
+            {"symbol": "BTC-SWAP-USDT", "marginType": "ISOLATED"}, signed=True
+        )
+        self.assertTrue(result["marginMode"]["changed"])
+        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 5)
+
+    def test_cross_margin_switch_refuses_open_orders_without_posting(self):
         self.client.get_account_leverage = Mock(return_value={
             "symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "CROSS"
         })
-        self.client.set_leverage = Mock()
+        self.client.get_futures_positions = Mock(return_value=[])
+        self.client.get_open_regular_orders = Mock(return_value=[{"orderId": "123"}])
+        self.client._request = Mock()
         with self.assertRaises(ToobitAPIError):
-            self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
-        self.client.set_leverage.assert_not_called()
+            self.client.ensure_isolated_margin("BTC-SWAP-USDT")
+        self.client._request.assert_not_called()
+
+    def test_cross_margin_switch_rejects_unconfirmed_exchange_response(self):
+        self.client.get_account_leverage = Mock(return_value={
+            "symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "CROSS"
+        })
+        self.client.get_futures_positions = Mock(return_value=[])
+        self.client.get_open_regular_orders = Mock(return_value=[])
+        self.client.get_open_algo_orders = Mock(return_value=[])
+        self.client._request = Mock(return_value={
+            "code": 200, "symbolId": "BTC-SWAP-USDT", "marginType": "CROSS"
+        })
+        with self.assertRaises(ToobitAPIError):
+            self.client.ensure_isolated_margin("BTC-SWAP-USDT")
 
     def test_set_leverage_rejects_non_positive_values(self):
         with self.assertRaises(ValueError):
