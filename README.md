@@ -74,15 +74,18 @@ The five-minute gated entry cycle, IOC order placement, immediate MARK_PRICE sto
 
 The `Toobit gated auto-entry cycle` workflow exposes an opt-in
 `one_shot_test_entry` checkbox for manual `workflow_dispatch` runs. Leave it
-unchecked for normal signal-based operation. When explicitly checked, the
-cycle selects the highest-absolute-momentum contract from the scanner's
-validated test-candidate list and chooses LONG/SHORT from the sign of the last
-fully closed 30-minute move. This bypasses only the strategy's +/-10% entry
-threshold; it does not bypass contract status, USDT quote, >1,000,000 USDT
-turnover, closed-candle/data integrity, order-book/spread, daily-loss,
-available-margin, two-position, risk-tier, sizing, IOC slippage, or
-exchange-side MARK_PRICE stop-protection checks. If no valid candidate exists,
-no order is sent. The cycle attempts at most one entry order per workflow run.
+unchecked for normal signal-based operation. When explicitly checked, the cycle uniformly selects one currently
+TRADING USDT-margined linear contract from Toobit's exchange contract list and
+independently randomizes LONG or SHORT. It does not use momentum, turnover,
+spread, candle, or order-book rules to choose the symbol or direction. This is
+not an unrestricted exchange order: mandatory execution/account protections
+remain active, including valid contract metadata, daily-loss lock, available
+margin allocation, maximum two account-wide positions, exchange risk-tier and
+minimum-quantity checks, 2.00 USDT maximum position margin, 0.64 USDT initial
+stop-loss cap, 6.00 USDT all-in risk ceiling, LIMIT/IOC slippage and depth
+preflight, and verified exchange-side MARK_PRICE stop protection. If any
+mandatory check fails, no order is sent. The cycle attempts at most one entry
+order per workflow run.
 The workflow's scheduled runs always set this test flag to false.
 
 A successful fill is handed to the existing position-state and position-manager
