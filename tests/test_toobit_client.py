@@ -260,8 +260,8 @@ class ToobitFuturesClientTests(unittest.TestCase):
 
     def test_configure_leverage_for_plan_checks_tier_and_reads_back_isolated(self):
         plan = PositionPlan(
-            leverage=5, quantity_contracts=Decimal("1"), notional_usdt=Decimal("100"),
-            margin_usdt=Decimal("20"), planned_stop_loss_usdt=Decimal("6.4"),
+            leverage=10, quantity_contracts=Decimal("1"), notional_usdt=Decimal("100"),
+            margin_usdt=Decimal("10"), planned_stop_loss_usdt=Decimal("3.2"),
             stop_roi_percent=Decimal("-32"),
         )
         self.client.get_futures_positions = Mock(return_value=[])
@@ -269,16 +269,16 @@ class ToobitFuturesClientTests(unittest.TestCase):
         self.client.get_open_algo_orders = Mock(return_value=[])
         self.client.get_account_leverage = Mock(side_effect=[
             {"symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "ISOLATED"},
-            {"symbolId": "BTC-SWAP-USDT", "leverage": "5", "marginType": "ISOLATED"},
+            {"symbolId": "BTC-SWAP-USDT", "leverage": "10", "marginType": "ISOLATED"},
         ])
         self.client.get_mark_price = Mock(return_value=Decimal("50000"))
         self.client.get_leverage_tiers = Mock(return_value=[
             LeverageTier(Decimal("0"), None, 10)
         ])
-        self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 5})
+        self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 10})
         result = self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
         self.assertEqual(result["tierMaximum"], 10)
-        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 5)
+        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 10)
 
     def test_configure_leverage_switches_cross_to_isolated_and_verifies(self):
         plan = PositionPlan(
@@ -292,7 +292,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
         self.client.get_account_leverage = Mock(side_effect=[
             {"symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "CROSS"},
             {"symbolId": "BTC-SWAP-USDT", "leverage": "2", "marginType": "ISOLATED"},
-            {"symbolId": "BTC-SWAP-USDT", "leverage": "5", "marginType": "ISOLATED"},
+            {"symbolId": "BTC-SWAP-USDT", "leverage": "10", "marginType": "ISOLATED"},
         ])
         self.client._request = Mock(return_value={
             "code": 200, "symbolId": "BTC-SWAP-USDT", "marginType": "ISOLATED"
@@ -302,7 +302,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
             LeverageTier(Decimal("0"), None, 10)
         ])
         self.client.set_leverage = Mock(return_value={
-            "symbolId": "BTC-SWAP-USDT", "leverage": 5
+            "symbolId": "BTC-SWAP-USDT", "leverage": 10
         })
         result = self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
         self.client._request.assert_called_once_with(
