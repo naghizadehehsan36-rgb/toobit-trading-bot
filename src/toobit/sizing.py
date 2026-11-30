@@ -5,7 +5,10 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING, ROUND_DOWN
 from typing import Iterable, Mapping, Any
 
-from .leverage import LeverageTier, select_max_leverage
+from .leverage import (
+    MAX_BOT_LEVERAGE, MIN_BOT_LEVERAGE, LeverageTier,
+    select_bot_leverage, select_max_leverage,
+)
 from .execution_guard import CostBudget, calculate_cost_budget
 
 
@@ -45,7 +48,7 @@ def calculate_position_plan(
     leverage_tiers: Iterable[LeverageTier],
     initial_stop_roi_percent: Decimal | str | int | float = -32,
 ) -> PositionPlan:
-    """Choose the smallest exchange-valid quantity and highest tier-allowed leverage."""
+    """Choose an exchange-valid quantity using the highest tier leverage capped at 40x, with a 10x floor."""
     risk = dec(risk_budget_usdt, "risk_budget_usdt")
     available = dec(available_margin_usdt, "available_margin_usdt")
     fraction = dec(max_margin_fraction, "max_margin_fraction")
@@ -97,8 +100,11 @@ def calculate_position_plan(
             margin_target = min(margin_target, max_position_margin)
         candidates = [minimum_valid_quantity]
         for tier in tiers:
+            tier_leverage = min(tier.max_leverage, MAX_BOT_LEVERAGE)
+            if tier_leverage < MIN_BOT_LEVERAGE:
+                continue
             tier_quantity = (
-                margin_target * Decimal(tier.max_leverage) / (entry * multiplier)
+                margin_target * Decimal(tier_leverage) / (entry * multiplier)
             )
             rounded = (tier_quantity / step).to_integral_value(rounding=ROUND_DOWN) * step
             if rounded >= minimum_valid_quantity:
@@ -115,15 +121,20 @@ def calculate_position_plan(
         valid_candidates = []
         for candidate_quantity in set(candidates):
             candidate_notional = candidate_quantity * multiplier * entry
-            candidate_leverage = select_max_leverage(symbol, candidate_notional, tiers)
+            tier_maximum = select_max_leverage(symbol, candidate_notional, tiers)
+            if tier_maximum < MIN_BOT_LEVERAGE:
+                continue
+            candidate_leverage = min(tier_maximum, MAX_BOT_LEVERAGE)
             candidate_margin = candidate_notional / Decimal(candidate_leverage)
             if candidate_margin <= margin_target:
                 valid_candidates.append((candidate_margin, candidate_quantity))
         if not valid_candidates:
-            raise ValueError("Exchange minimum quantity exceeds the target margin budget")
+            raise ValueError(
+                "No exchange-valid position fits the target margin budget and the bot's 10x-40x leverage policy"
+            )
         quantity = max(valid_candidates, key=lambda item: item[0])[1]
     notional = quantity * multiplier * entry
-    leverage = select_max_leverage(symbol, notional, tiers)
+    leverage = select_bot_leverage(symbol, notional, tiers)
     margin = notional / Decimal(leverage)
     planned_loss = margin * abs(stop_roi) / Decimal("100")
     if margin > available * fraction or planned_loss > risk:
