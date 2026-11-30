@@ -49,6 +49,19 @@ class MarketDataTests(unittest.TestCase):
         self.client._request.return_value = oi
         self.assertEqual(self.market.open_interest("BTC-SWAP-USDT"), oi["openInterestList"][0])
 
+    def test_recent_trades_validates_taker_side_fields(self):
+        rows = [{"p": "10", "q": "2", "t": 1700000000000, "ibm": False}]
+        self.client._request.return_value = rows
+        self.assertEqual(self.market.recent_trades("BTC-SWAP-USDT"), rows)
+        self.client._request.assert_called_once_with(
+            "GET", "/quote/v1/trades", {"symbol": "BTC-SWAP-USDT", "limit": 60}
+        )
+
+    def test_recent_trades_rejects_non_boolean_maker_flag(self):
+        self.client._request.return_value = [{"p": "10", "q": "2", "t": 1, "ibm": "false"}]
+        with self.assertRaises(ToobitAPIError):
+            self.market.recent_trades("BTC-SWAP-USDT")
+
     def test_malformed_ticker_fails_closed(self):
         self.client._request.return_value = [{"s": "BTC-SWAP-USDT"}]
         with self.assertRaises(ToobitAPIError):

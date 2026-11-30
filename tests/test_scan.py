@@ -1,10 +1,25 @@
 import unittest
+from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from toobit.scan import run_scan
+from toobit.scan import run_scan, _trade_flow_imbalance, _oi_change_score
 
 
 class ReadOnlyScanTests(unittest.TestCase):
+    def test_taker_flow_uses_aggressive_side_and_quote_notional(self):
+        imbalance, buy, sell = _trade_flow_imbalance([
+            {"p": "10", "q": "2", "ibm": False},
+            {"p": "5", "q": "2", "ibm": True},
+        ])
+        self.assertEqual(buy, Decimal("20"))
+        self.assertEqual(sell, Decimal("10"))
+        self.assertEqual(imbalance, Decimal("1") / Decimal("3"))
+
+    def test_open_interest_momentum_score_uses_available_windows(self):
+        self.assertEqual(_oi_change_score(Decimal("1"), Decimal("-2")), Decimal("0"))
+        self.assertEqual(_oi_change_score(None, Decimal("2")), Decimal("1"))
+        self.assertIsNone(_oi_change_score(None, None))
+
     @patch("toobit.scan._check_clock")
     @patch("toobit.scan.ToobitMarketData")
     def test_scan_reports_read_only_and_sends_no_orders(self, market_cls, _clock):

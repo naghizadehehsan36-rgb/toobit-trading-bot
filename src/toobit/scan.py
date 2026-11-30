@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections import Counter
 from decimal import Decimal
@@ -10,6 +11,7 @@ from typing import Any
 from .client import ToobitFuturesClient, ToobitAPIError
 from .market_analysis import analyze_symbol, parse_candles
 from .market_data import ToobitMarketData
+from .oi_history import add_sample, load_history, percentage_change, save_history
 
 
 def _decimal(value: Any, field: str) -> Decimal:
@@ -36,6 +38,39 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, list):
         return [_json_safe(item) for item in value]
     return value
+
+
+def _clamp(value: Decimal, low: Decimal = Decimal("-1"), high: Decimal = Decimal("1")) -> Decimal:
+    return max(low, min(high, value))
+
+
+def _trade_flow_imbalance(rows: list[dict[str, Any]]) -> tuple[Decimal, Decimal, Decimal]:
+    """Return signed taker-flow imbalance and quote-notional buy/sell totals."""
+    buy = Decimal("0")
+    sell = Decimal("0")
+    for row in rows:
+        notional = _decimal(row["p"], "trade price") * _decimal(row["q"], "trade quantity")
+        if _decimal(row["p"], "trade price") <= 0 or _decimal(row["q"], "trade quantity") <= 0 or notional <= 0:
+            raise ValueError("trade price and quantity must be positive")
+        # Toobit ibm=True means buyer was maker, so the aggressive taker was a seller.
+        if row["ibm"]:
+            sell += notional
+        else:
+            buy += notional
+    total = buy + sell
+    if total <= 0:
+        raise ValueError("recent trades contain no positive quote volume")
+    imbalance = (buy - sell) / total
+    return imbalance, buy, sell
+
+
+def _oi_change_score(change_5m: Decimal | None, change_15m: Decimal | None) -> Decimal | None:
+    available = []
+    if change_5m is not None:
+        available.append(_clamp(change_5m / Decimal("1")))
+    if change_15m is not None:
+        available.append(_clamp(change_15m / Decimal("2")))
+    return sum(available, Decimal("0")) / Decimal(len(available)) if available else None
 
 
 def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: bool = False) -> dict:
@@ -117,7 +152,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             )
             candidates.extend(found)
 
-            # Explicit one-shot test candidates bypass only the +/-10% momentum
+            # Explicit one-shot test candidates bypass only the +/-6% momentum
             # threshold. Contract status, USDT quote, turnover, closed-candle
             # integrity, spread, book, and all execution/account/risk gates remain.
             spread_pct = (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100")
@@ -149,6 +184,9 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         )
     # Best-effort analytics enrich already-qualified signals. Missing analytics
     # never removes a signal or changes any execution/risk gate.
+    oi_state_path = os.getenv("TOOBIT_OI_STATE_PATH", "").strip()
+    oi_history = load_history(oi_state_path) if oi_state_path else []
+    oi_history_updated = False
     if candidates:
         funding_by_symbol: dict[str, dict] = {}
         try:
@@ -162,8 +200,11 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         for item in candidates:
             context: dict[str, Any] = {
                 "funding_rate": None, "funding_period": None,
-                "open_interest_size": None, "long_short_ratio": None,
-                "long_account_ratio": None, "short_account_ratio": None,
+                "open_interest_size": None, "open_interest_change_5m_pct": None,
+                "open_interest_change_15m_pct": None, "open_interest_momentum_score": None,
+                "long_short_ratio": None, "long_account_ratio": None, "short_account_ratio": None,
+                "taker_buy_quote_volume": None, "taker_sell_quote_volume": None,
+                "taker_flow_imbalance": None,
                 "analytics_available": [], "analytics_unavailable": [],
             }
             funding = funding_by_symbol.get(item["symbol"])
@@ -181,6 +222,26 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
                 oi = market.open_interest(item["symbol"])
                 context["open_interest_size"] = _decimal(oi["size"], "open interest")
                 context["analytics_available"].append("open_interest")
+                change_5m = percentage_change(
+                    oi_history, symbol=item["symbol"], current_size=context["open_interest_size"],
+                    now_ms=server_time, window="5m",
+                )
+                change_15m = percentage_change(
+                    oi_history, symbol=item["symbol"], current_size=context["open_interest_size"],
+                    now_ms=server_time, window="15m",
+                )
+                context["open_interest_change_5m_pct"] = change_5m
+                context["open_interest_change_15m_pct"] = change_15m
+                context["open_interest_momentum_score"] = _oi_change_score(change_5m, change_15m)
+                oi_history = add_sample(
+                    oi_history, symbol=item["symbol"], size=context["open_interest_size"],
+                    timestamp_ms=server_time, now_ms=server_time,
+                )
+                oi_history_updated = True
+                if context["open_interest_momentum_score"] is not None:
+                    context["analytics_available"].append("open_interest_change")
+                else:
+                    context["analytics_unavailable"].append("open_interest_change_warmup")
             except Exception:
                 context["analytics_unavailable"].append("open_interest")
 
@@ -200,25 +261,48 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             except Exception:
                 context["analytics_unavailable"].append("long_short_ratio")
 
-            # Bounded adjustment (maximum +/-5%): momentum remains the
-            # qualification rule; context only helps rank close candidates.
-            context_score = Decimal("0")
+            try:
+                trades = market.recent_trades(item["symbol"], limit=60)
+                imbalance, buy_quote, sell_quote = _trade_flow_imbalance(trades)
+                context["taker_flow_imbalance"] = imbalance
+                context["taker_buy_quote_volume"] = buy_quote
+                context["taker_sell_quote_volume"] = sell_quote
+                context["analytics_available"].append("recent_taker_flow")
+            except Exception:
+                context["analytics_unavailable"].append("recent_taker_flow")
+
+            # Four equally weighted context components; total adjustment is capped at +/-5%.
+            context_components = []
             if context["funding_rate"] is not None:
                 signed_funding = context["funding_rate"] if item["side"] == "LONG" else -context["funding_rate"]
-                context_score += max(Decimal("-1"), min(Decimal("1"), -signed_funding / Decimal("0.001"))) * Decimal("0.5")
+                context_components.append(_clamp(-signed_funding / Decimal("0.001")) * Decimal("0.25"))
             if context["long_account_ratio"] is not None:
                 crowded_share = context["long_account_ratio"] if item["side"] == "LONG" else context["short_account_ratio"]
-                context_score += max(Decimal("-1"), min(Decimal("1"), (Decimal("0.5") - crowded_share) / Decimal("0.25"))) * Decimal("0.5")
+                context_components.append(_clamp((Decimal("0.5") - crowded_share) / Decimal("0.25")) * Decimal("0.25"))
+            if context["taker_flow_imbalance"] is not None:
+                directional_flow = context["taker_flow_imbalance"] if item["side"] == "LONG" else -context["taker_flow_imbalance"]
+                context_components.append(_clamp(directional_flow) * Decimal("0.25"))
+            if context["open_interest_momentum_score"] is not None:
+                context_components.append(_clamp(context["open_interest_momentum_score"]) * Decimal("0.25"))
+            context_score = sum(context_components, Decimal("0"))
             context["context_score"] = context_score
+            context["context_components_available"] = len(context_components)
             item["analytics"] = context
             item["priority_score"] = item["score"] * (Decimal("1") + context_score * Decimal("0.05"))
 
+    oi_history_persistence_warning = None
+    if oi_state_path and oi_history_updated:
+        try:
+            save_history(oi_state_path, oi_history)
+        except Exception as exc:
+            # Persistence is ranking context only; never turn an analytics
+            # artifact write failure into a missed otherwise-valid signal.
+            oi_history_persistence_warning = f"{type(exc).__name__}: {str(exc)[:160]}"
+
     rank_key = lambda r: (r.get("priority_score", r["score"]), r["score"])
-    all_longs = sorted((r for r in candidates if r["side"] == "LONG"),
-                       key=rank_key, reverse=True)
-    all_shorts = sorted((r for r in candidates if r["side"] == "SHORT"),
-                        key=lambda r: r["score"], reverse=True)
-    ranked_all = sorted(all_longs + all_shorts, key=lambda r: r["score"], reverse=True)
+    all_longs = sorted((r for r in candidates if r["side"] == "LONG"), key=rank_key, reverse=True)
+    all_shorts = sorted((r for r in candidates if r["side"] == "SHORT"), key=rank_key, reverse=True)
+    ranked_all = sorted(candidates, key=rank_key, reverse=True)
     longs = all_longs[:10]
     shorts = all_shorts[:10]
     return _json_safe({
@@ -233,9 +317,10 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             "signal_rejections": dict(rejections),
             "selection_rules": [
                 "24h quote turnover strictly greater than 1,000,000 USDT",
-                "absolute move strictly greater than 10% over the last 30 minutes",
+                "absolute move strictly greater than 6% over the last 30 minutes",
             ],
-            "analytics_context": "Best-effort Toobit funding, open-interest, and 5m global long/short data enrich ranking only; unavailable analytics never block a signal.",
+            "analytics_context": "Best-effort Toobit funding, 5m global long/short ratio, recent taker buy/sell flow, and sampled 5m/15m open-interest changes enrich ranking only; unavailable analytics never block a signal.",
+            "oi_history_persistence_warning": oi_history_persistence_warning,
         },
         "long_candidates": longs,
         "short_candidates": shorts,
@@ -247,7 +332,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         "best_signal": ranked_all[0] if ranked_all else None,
         "test_entry_candidates": _json_safe(sorted(test_entry_candidates, key=lambda r: r["score"], reverse=True)[:10]),
         "entry_orders_sent": 0,
-        "note": "Read-only scan. Momentum and turnover remain the only signal qualification rules. Funding, open interest, and long/short ratio are best-effort ranking context only; missing analytics never veto a signal. Existing execution safeguards are unchanged.",
+        "note": "Read-only scan. Absolute 30m momentum above 6% and 24h turnover remain the only market-signal qualification rules. Funding, long/short ratio, recent taker flow, and sampled OI changes are best-effort ranking context only; missing analytics never veto a signal. Existing execution safeguards are unchanged.",
     })
 
 
