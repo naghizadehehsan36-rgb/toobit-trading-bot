@@ -112,3 +112,26 @@ def select_max_leverage(
     if len(matches) != 1:
         raise ValueError(f"No unique leverage tier for {symbol} at notional {notional}")
     return matches[0].max_leverage
+
+MIN_BOT_LEVERAGE = 10
+MAX_BOT_LEVERAGE = 40
+
+
+def select_bot_leverage(
+    symbol: str,
+    position_notional: Decimal | str | int | float,
+    tiers: Iterable[LeverageTier],
+) -> int:
+    """Select the highest tier-permitted leverage within the bot's 10x-40x policy.
+
+    The exchange's position-size risk tier remains authoritative. If that tier
+    permits less than 10x, the contract/notional is not eligible for a new
+    position; the bot must never force an exchange-disallowed leverage.
+    """
+    tier_maximum = select_max_leverage(symbol, position_notional, tiers)
+    if tier_maximum < MIN_BOT_LEVERAGE:
+        raise ValueError(
+            f"{symbol} permits at most {tier_maximum}x leverage at the planned "
+            f"notional, below the bot minimum of {MIN_BOT_LEVERAGE}x"
+        )
+    return min(tier_maximum, MAX_BOT_LEVERAGE)

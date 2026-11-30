@@ -1,6 +1,6 @@
 import unittest
 from decimal import Decimal
-from toobit.leverage import LeverageTier, select_max_leverage
+from toobit.leverage import LeverageTier, select_bot_leverage, select_max_leverage
 
 class SelectMaxLeverageTests(unittest.TestCase):
     def setUp(self):
@@ -30,6 +30,20 @@ class SelectMaxLeverageTests(unittest.TestCase):
         ]
         with self.assertRaises(ValueError):
             select_max_leverage("BTC-SWAP-USDT", "95", overlapping)
+
+    def test_policy_caps_high_exchange_leverage_at_40(self):
+        self.assertEqual(select_bot_leverage("BTC-SWAP-USDT", "2500", self.tiers), 40)
+        self.assertEqual(select_bot_leverage("BTC-SWAP-USDT", "10000", self.tiers), 40)
+        self.assertEqual(select_bot_leverage("BTC-SWAP-USDT", "25000", self.tiers), 20)
+
+    def test_policy_keeps_10_as_minimum_when_exchange_allows_it(self):
+        tiers = [LeverageTier(Decimal("0"), None, 10)]
+        self.assertEqual(select_bot_leverage("ALT-SWAP-USDT", "100", tiers), 10)
+
+    def test_policy_rejects_tier_below_10_instead_of_forcing_unsupported_leverage(self):
+        tiers = [LeverageTier(Decimal("0"), None, 5)]
+        with self.assertRaisesRegex(ValueError, "below the bot minimum of 10x"):
+            select_bot_leverage("LOW-SWAP-USDT", "100", tiers)
 
 if __name__ == "__main__":
     unittest.main()

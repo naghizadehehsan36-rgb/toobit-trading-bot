@@ -50,7 +50,7 @@ class PositionSizingTests(unittest.TestCase):
             minimum_quantity="1", leverage_tiers=self.tiers,
         )
         self.assertEqual(plan.quantity_contracts, Decimal("1"))
-        self.assertEqual(plan.leverage, 50)
+        self.assertEqual(plan.leverage, 40)
         self.assertLessEqual(plan.planned_stop_loss_usdt, Decimal("10"))
 
     def test_minimum_quantity_is_rounded_up_to_step(self):
@@ -61,6 +61,30 @@ class PositionSizingTests(unittest.TestCase):
             minimum_quantity="1.1", leverage_tiers=self.tiers,
         )
         self.assertEqual(plan.quantity_contracts, Decimal("1.5"))
+
+    def test_plan_uses_10x_when_that_is_the_tier_maximum(self):
+        ten_x_tiers = tiers_from_risk_limits([
+            {"level": 1, "quantity": "100", "maxLeverage": 10},
+        ], "0.01", "100")
+        plan = calculate_position_plan(
+            symbol="TEN-SWAP-USDT", risk_budget_usdt="10",
+            available_margin_usdt="100", max_margin_fraction="0.5",
+            entry_price="100", contract_multiplier="0.01", quantity_step="1",
+            minimum_quantity="1", leverage_tiers=ten_x_tiers,
+        )
+        self.assertEqual(plan.leverage, 10)
+
+    def test_plan_rejects_tier_that_only_allows_less_than_10x(self):
+        five_x_tiers = tiers_from_risk_limits([
+            {"level": 1, "quantity": "100", "maxLeverage": 5},
+        ], "0.01", "100")
+        with self.assertRaisesRegex(ValueError, "below the bot minimum of 10x"):
+            calculate_position_plan(
+                symbol="FIVE-SWAP-USDT", risk_budget_usdt="10",
+                available_margin_usdt="100", max_margin_fraction="0.5",
+                entry_price="100", contract_multiplier="0.01", quantity_step="1",
+                minimum_quantity="1", leverage_tiers=five_x_tiers,
+            )
 
     def test_contract_quantity_rules_use_lot_size_and_precision(self):
         contract = {
@@ -82,7 +106,7 @@ class PositionSizingTests(unittest.TestCase):
             funding_periods_reserved=3,
         )
         self.assertEqual(plan.position.quantity_contracts, Decimal("1"))
-        self.assertEqual(plan.position.leverage, 50)
+        self.assertEqual(plan.position.leverage, 40)
         self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("0.25"))
         self.assertGreater(plan.costs.total_reserved_costs_usdt, 0)
 
