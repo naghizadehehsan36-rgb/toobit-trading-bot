@@ -125,7 +125,9 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
     test_entry_candidates: list[dict] = []
     rejections: Counter[str] = Counter()
     failures = 0
+    stale_order_book_contracts = 0
     failure_reasons: Counter[str] = Counter()
+    non_fatal_failure_reasons: Counter[str] = Counter()
     for symbol, turnover in universe:
         try:
             rows5 = market.klines(
@@ -173,8 +175,15 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
                         "selection_reason": "one-shot test: direction follows sign of last closed 30m move",
                     })
         except (ValueError, ToobitAPIError, KeyError, TypeError) as exc:
-            failures += 1
-            failure_reasons[f"{type(exc).__name__}: {str(exc)[:120]}"] += 1
+            reason = f"{type(exc).__name__}: {str(exc)[:120]}"
+            failure_reasons[reason] += 1
+            if "order-book exchange timestamp is stale" in str(exc) or "order-book data is stale" in str(exc):
+                # An unchanged book timestamp on a quiet contract is a
+                # symbol-level data-quality rejection, not a market-wide outage.
+                stale_order_book_contracts += 1
+                non_fatal_failure_reasons["stale_order_book_timestamp_symbol_skipped"] += 1
+            else:
+                failures += 1
 
     if universe and Decimal(failures) / Decimal(len(universe)) > Decimal("0.20"):
         raise ToobitAPIError(
@@ -309,8 +318,11 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         "mode": "READ_ONLY",
         "server_time_ms": server_time,
         "eligible_contracts": len(universe),
-        "analyzed_contracts": len(universe) - failures,
-        "failed_contracts": failures,
+        "analyzed_contracts": len(universe) - failures - stale_order_book_contracts,
+        "failed_contracts": failures + stale_order_book_contracts,
+        "systemic_market_data_failures": failures,
+        "stale_order_book_contracts": stale_order_book_contracts,
+        "non_fatal_failure_reasons": dict(non_fatal_failure_reasons),
         "failure_reasons": dict(failure_reasons),
         "strategy_diagnostics": {
             "universe_exclusions": dict(exclusions),
