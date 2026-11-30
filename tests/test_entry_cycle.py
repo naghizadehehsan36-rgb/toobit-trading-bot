@@ -135,7 +135,7 @@ class EntryCycleTests(unittest.TestCase):
         scan.return_value = {"best_signal": signal}
         api = Mock()
         api.get_daily_risk_snapshot.return_value = {
-            "realized_pnl_usdt": Decimal("-6.10"),
+            "realized_pnl_usdt": Decimal("-12.10"),
             "unrealized_pnl_usdt": Decimal("0"),
             "fees_usdt": Decimal("0"),
             "funding_paid_usdt": Decimal("0"),
@@ -146,7 +146,7 @@ class EntryCycleTests(unittest.TestCase):
         }, clear=False):
             result = run_cycle(api)
         self.assertEqual(result["mode"], "DAILY_RISK_LOCKED")
-        self.assertEqual(result["daily_net_pnl_usdt"], "-6.10")
+        self.assertEqual(result["daily_net_pnl_usdt"], "-12.10")
         self.assertEqual(result["entry_orders_sent"], 0)
         audit = result["opportunity_report"]
         self.assertEqual(audit["not_traded_opportunity_count"], 1)
