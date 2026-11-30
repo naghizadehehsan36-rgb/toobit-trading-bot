@@ -111,15 +111,62 @@ class ToobitFuturesClientTests(unittest.TestCase):
             self.client.get_risk_limits("EVAA-SWAP-USDT")
 
 
-    def test_set_max_leverage_uses_highest_live_tier_and_confirms_response(self):
+    def test_set_max_leverage_caps_at_40(self):
         self.client.get_risk_limits = Mock(return_value=[
             {"level": 1, "maxLeverage": 100},
             {"level": 2, "maxLeverage": 50},
         ])
-        self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 100})
+        self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 40})
         result = self.client.set_max_leverage("BTC-SWAP-USDT")
-        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 100)
-        self.assertEqual(result["configuredLeverage"], 100)
+        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 40)
+        self.assertEqual(result["configuredLeverage"], 40)
+
+    def test_set_max_leverage_rejects_symbols_below_10(self):
+        self.client.get_risk_limits = Mock(return_value=[
+            {"level": 1, "maxLeverage": 5},
+        ])
+        self.client.set_leverage = Mock()
+        with self.assertRaisesRegex(ToobitAPIError, "bot minimum of 10x"):
+            self.client.set_max_leverage("LOW-SWAP-USDT")
+        self.client.set_leverage.assert_not_called()
+
+    def test_configure_leverage_for_plan_enforces_policy_selected_leverage(self):
+        self.client._assert_no_open_contract_activity = Mock()
+        self.client.ensure_isolated_margin = Mock(return_value={"marginType": "ISOLATED"})
+        self.client.get_mark_price = Mock(return_value=Decimal("100"))
+        self.client.get_leverage_tiers = Mock(return_value=[
+            LeverageTier(Decimal("0"), None, 100),
+        ])
+        self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 40})
+        self.client.get_account_leverage = Mock(return_value={
+            "symbolId": "BTC-SWAP-USDT", "leverage": "40", "marginType": "ISOLATED",
+        })
+        plan = PositionPlan(
+            leverage=40, quantity_contracts=Decimal("100"),
+            notional_usdt=Decimal("100"), margin_usdt=Decimal("2.5"),
+            planned_stop_loss_usdt=Decimal("0.8"), stop_roi_percent=Decimal("-32"),
+        )
+        result = self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
+        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 40)
+        self.assertEqual(result["policySelectedLeverage"], 40)
+        self.assertEqual(result["policyMaximumLeverage"], 40)
+
+    def test_configure_leverage_for_plan_refuses_leverage_above_policy(self):
+        self.client._assert_no_open_contract_activity = Mock()
+        self.client.ensure_isolated_margin = Mock(return_value={"marginType": "ISOLATED"})
+        self.client.get_mark_price = Mock(return_value=Decimal("100"))
+        self.client.get_leverage_tiers = Mock(return_value=[
+            LeverageTier(Decimal("0"), None, 100),
+        ])
+        self.client.set_leverage = Mock()
+        plan = PositionPlan(
+            leverage=50, quantity_contracts=Decimal("100"),
+            notional_usdt=Decimal("100"), margin_usdt=Decimal("2"),
+            planned_stop_loss_usdt=Decimal("0.64"), stop_roi_percent=Decimal("-32"),
+        )
+        with self.assertRaisesRegex(ToobitAPIError, "does not match the policy-selected 40x"):
+            self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
+        self.client.set_leverage.assert_not_called()
 
     def test_get_futures_balance_uses_signed_read_endpoint(self):
         self.client._request = Mock(return_value=[{"coin": "USDT", "availableBalance": "0"}])
