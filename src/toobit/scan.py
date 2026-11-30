@@ -110,7 +110,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
     for symbol, ticker in ticker_by_symbol.items():
         try:
             turnover = _decimal(ticker["qv"], "24h quote volume")
-            if turnover > Decimal("1000000"):
+            if turnover >= Decimal("1000000"):
                 universe.append((symbol, turnover))
             else:
                 exclusions["24h_quote_volume_not_above_1m_usdt"] += 1
@@ -129,10 +129,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
                 symbol, interval="5m", limit=12,
                 start_time_ms=server_time - 12 * 300_000, end_time_ms=server_time,
             )
-            depth_started = time.monotonic()
             book = market.depth(symbol, limit=5)
-            if (time.monotonic() - depth_started) * 1000 > 2_000:
-                raise ValueError("order-book snapshot request took more than 2 seconds")
             if not book["b"] or not book["a"]:
                 raise ValueError("empty order book")
             if int(book["t"]) <= 0:
@@ -156,7 +153,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             # threshold. Contract status, USDT quote, turnover, closed-candle
             # integrity, spread, book, and all execution/account/risk gates remain.
             spread_pct = (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100")
-            if len(candles) >= 7 and turnover > Decimal("1000000") and spread_pct <= Decimal("0.15"):
+            if len(candles) >= 7 and turnover >= Decimal("1000000") and spread_pct <= Decimal("0.15"):
                 move_pct = (candles[-1].close / candles[-7].close - Decimal("1")) * Decimal("100")
                 if move_pct != 0:
                     test_entry_candidates.append({
@@ -316,7 +313,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             "universe_exclusions": dict(exclusions),
             "signal_rejections": dict(rejections),
             "selection_rules": [
-                "24h quote turnover strictly greater than 1,000,000 USDT",
+                "24h quote turnover at least 1,000,000 USDT",
                 "absolute move strictly greater than 6% over the last 30 minutes",
             ],
             "analytics_context": "Best-effort Toobit funding, 5m global long/short ratio, recent taker buy/sell flow, and sampled 5m/15m open-interest changes enrich ranking only; unavailable analytics never block a signal.",
