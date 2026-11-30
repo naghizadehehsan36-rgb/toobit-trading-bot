@@ -72,7 +72,7 @@ def analyze_symbol(
     book_time_ms: int,
     diagnostics: MutableMapping[str, Counter[str]] | None = None,
 ) -> list[dict]:
-    """Signal only when the last closed 5m close moved >10% over 30 minutes.
+    """Signal only when the last closed 5m close moved >6% over 30 minutes.
 
     The 24h quote turnover must be strictly greater than 1,000,000 USDT.
     Data-integrity and execution-quality checks are retained as safety controls,
@@ -107,12 +107,12 @@ def analyze_symbol(
     latest = candles[-1]
     reference = candles[-7]
     move_pct = (latest.close / reference.close - D("1")) * D("100")
-    if move_pct > D("10"):
+    if move_pct > D("6"):
         side = "LONG"
-    elif move_pct < D("-10"):
+    elif move_pct < D("-6"):
         side = "SHORT"
     else:
-        reject("30m_move_not_beyond_plus_or_minus_10_percent")
+        reject("30m_move_not_beyond_plus_or_minus_6_percent")
         return []
 
     executable = ask if side == "LONG" else bid
