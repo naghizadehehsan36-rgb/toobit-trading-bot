@@ -107,6 +107,23 @@ class ToobitMarketData:
             raise ToobitAPIError("Missing or ambiguous long/short ratio data")
         return rows[0]
 
+    def recent_trades(self, symbol: str, *, limit: int = 60) -> list[dict[str, Any]]:
+        """Return recent public trades with maker-side flags for taker-flow analysis."""
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        if not 1 <= limit <= 1000:
+            raise ValueError("trade limit must be between 1 and 1000")
+        data = self.client._request(
+            "GET", "/quote/v1/trades", {"symbol": symbol, "limit": limit}
+        )
+        if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+            raise ToobitAPIError("Invalid recent-trades response")
+        required = {"p", "q", "t", "ibm"}
+        for row in data:
+            if not required.issubset(row) or not isinstance(row["ibm"], bool):
+                raise ToobitAPIError("Recent-trades row is missing validated price, quantity, time, or maker-side flag")
+        return data
+
     def open_interest(self, symbol: str) -> dict[str, Any]:
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
