@@ -20,9 +20,11 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 
-from .leverage import tiers_from_risk_limits
+from .leverage import (
+    MAX_BOT_LEVERAGE, MIN_BOT_LEVERAGE, select_bot_leverage,
+    select_max_leverage, tiers_from_risk_limits,
+)
 from .sizing import PositionPlan, calculate_position_plan, contract_quantity_rules
-from .leverage import select_max_leverage
 from .execution_guard import build_ioc_limit_plan
 from .risk import stop_price_from_entry
 from .position_state import create_position_state, save_position_state
@@ -204,9 +206,12 @@ class ToobitFuturesClient:
         mark_price = self.get_mark_price(symbol)
         tiers = self.get_leverage_tiers(symbol, mark_price)
         allowed = select_max_leverage(symbol, plan.notional_usdt, tiers)
-        if plan.leverage > allowed:
+        policy_leverage = select_bot_leverage(symbol, plan.notional_usdt, tiers)
+        if plan.leverage != policy_leverage:
             raise ToobitAPIError(
-                f"Planned leverage {plan.leverage} exceeds current tier maximum {allowed}"
+                f"Planned leverage {plan.leverage}x does not match the policy-selected "
+                f"{policy_leverage}x for {symbol} (risk-tier maximum {allowed}x; "
+                f"bot range {MIN_BOT_LEVERAGE}x-{MAX_BOT_LEVERAGE}x)"
             )
         changed = self.set_leverage(symbol, plan.leverage)
         confirmed = self.get_account_leverage(symbol)
@@ -214,7 +219,11 @@ class ToobitFuturesClient:
             raise ToobitAPIError("Leverage or isolated margin mode read-back did not match the plan")
         return {
             "configured": changed, "confirmed": confirmed,
-            "tierMaximum": allowed, "marginMode": margin_mode,
+            "tierMaximum": allowed,
+            "policySelectedLeverage": policy_leverage,
+            "policyMinimumLeverage": MIN_BOT_LEVERAGE,
+            "policyMaximumLeverage": MAX_BOT_LEVERAGE,
+            "marginMode": margin_mode,
         }
 
     def get_mark_price(self, symbol: str) -> Decimal:
@@ -1293,13 +1302,22 @@ class ToobitFuturesClient:
         }
 
     def set_max_leverage(self, symbol: str) -> dict[str, Any]:
-        """Set the highest leverage listed in current symbol risk tiers.
+        """Legacy helper: cap the symbol's highest listed leverage at 40x.
 
-        This is the contract tier maximum, not a promise that the same
-        leverage is permitted for every position size. Toobit can impose
-        a lower tier as position exposure increases.
+        Strategy entries use size-aware configure_leverage_for_plan instead.
         """
         tiers = self.get_risk_limits(symbol)
         highest = max(tier["maxLeverage"] for tier in tiers)
-        result = self.set_leverage(symbol, highest)
-        return {"symbol": symbol, "configuredLeverage": int(result["leverage"]), "riskTiers": tiers, "note": "Larger position exposure may require a lower leverage tier."}
+        selected = min(highest, MAX_BOT_LEVERAGE)
+        if selected < MIN_BOT_LEVERAGE:
+            raise ToobitAPIError(
+                f"{symbol} has no listed leverage at or above the bot minimum "
+                f"of {MIN_BOT_LEVERAGE}x"
+            )
+        result = self.set_leverage(symbol, selected)
+        return {
+            "symbol": symbol,
+            "configuredLeverage": int(result["leverage"]),
+            "riskTiers": tiers,
+            "note": "The bot caps leverage at 40x; position-size risk tiers may require a lower value.",
+        }
