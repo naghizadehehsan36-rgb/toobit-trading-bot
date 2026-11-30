@@ -170,10 +170,44 @@ class IocOrderClientTests(unittest.TestCase):
         submit.assert_called_once()
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
-    def test_two_existing_positions_block_third_entry(self):
+    def test_fifth_position_allowed_when_four_are_open(self):
         existing = [
             {"symbol": "ETH-SWAP-USDT", "side": "LONG", "position": "1"},
             {"symbol": "SOL-SWAP-USDT", "side": "SHORT", "position": "2"},
+            {"symbol": "XRP-SWAP-USDT", "side": "LONG", "position": "3"},
+            {"symbol": "DOGE-SWAP-USDT", "side": "SHORT", "position": "4"},
+        ]
+        protections = [
+            {"symbol": row["symbol"], "positionSide": row["side"]}
+            for row in existing
+        ]
+        with patch.object(self.client, "get_daily_risk_snapshot", return_value={
+            "realized_pnl_usdt": Decimal("0"), "unrealized_pnl_usdt": Decimal("0"),
+            "fees_usdt": Decimal("0"), "funding_paid_usdt": Decimal("0"),
+        }), \
+             patch.object(self.client, "get_contract", return_value=self.contract), \
+             patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 500)), \
+             patch.object(self.client, "get_account_leverage", return_value={"marginType": "ISOLATED"}), \
+             patch.object(self.client, "get_futures_positions", return_value=existing), \
+             patch.object(self.client, "get_open_regular_orders", return_value=[]), \
+             patch.object(self.client, "get_open_algo_orders", side_effect=[[], protections]), \
+             patch.object(self.client, "_request", return_value={}) as submit, \
+             patch.object(self.client, "get_regular_order", side_effect=self._mock_order_lookup):
+            result = self.client.place_ioc_limit_order(
+                symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
+                planned_total_risk_usdt="0.20", allow_live_order=True,
+            )
+        self.assertEqual(result["executedQuantity"], Decimal("1"))
+        submit.assert_called_once()
+
+    @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
+    def test_five_existing_positions_block_sixth_entry(self):
+        existing = [
+            {"symbol": "ETH-SWAP-USDT", "side": "LONG", "position": "1"},
+            {"symbol": "SOL-SWAP-USDT", "side": "SHORT", "position": "2"},
+            {"symbol": "XRP-SWAP-USDT", "side": "LONG", "position": "3"},
+            {"symbol": "DOGE-SWAP-USDT", "side": "SHORT", "position": "4"},
+            {"symbol": "BNB-SWAP-USDT", "side": "LONG", "position": "5"},
         ]
         with patch.object(self.client, "get_daily_risk_snapshot", return_value={
             "realized_pnl_usdt": Decimal("0"), "unrealized_pnl_usdt": Decimal("0"),
