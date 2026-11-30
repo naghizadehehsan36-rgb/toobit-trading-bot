@@ -133,9 +133,9 @@ class IocOrderClientTests(unittest.TestCase):
         submit.assert_not_called()
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
-    def test_daily_loss_limit_blocks_ioc_before_any_order_submission(self):
+    def test_daily_loss_limit_blocks_ioc_at_twelve_dollars_before_any_order_submission(self):
         with patch.object(self.client, "get_daily_risk_snapshot", return_value={
-            "realized_pnl_usdt": Decimal("-6.00"), "unrealized_pnl_usdt": Decimal("0"),
+            "realized_pnl_usdt": Decimal("-12.00"), "unrealized_pnl_usdt": Decimal("0"),
             "fees_usdt": Decimal("0"), "funding_paid_usdt": Decimal("0"),
         }), patch.object(self.client, "_request") as submit:
             with self.assertRaises(Exception):
