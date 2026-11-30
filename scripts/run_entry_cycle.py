@@ -13,7 +13,6 @@ from decimal import Decimal
 from typing import Any
 
 from toobit.client import ToobitFuturesClient
-from toobit.leverage import tiers_from_risk_limits
 from toobit.market_data import ToobitMarketData
 from toobit.scan import run_scan
 from toobit.sizing import contract_quantity_rules, calculate_cost_aware_position_plan
@@ -45,13 +44,52 @@ def count_open_positions(positions: list[dict[str, Any]]) -> int:
     return sum(1 for row in positions if abs(_d(row.get("position", "0"), "position")) > 0)
 
 
+def _record_opportunity_outcomes(
+    report: dict[str, Any],
+    bucket: str,
+    candidates: list[dict[str, Any]],
+    *,
+    reason_code: str,
+    reason: str,
+    **details: Any,
+) -> None:
+    """Append auditable outcomes while preserving each candidate's signal metrics."""
+    for candidate in candidates:
+        report[bucket].append({
+            **candidate,
+            "reason_code": reason_code,
+            "reason": reason,
+            **details,
+        })
+
+
+def _refresh_opportunity_counts(report: dict[str, Any]) -> None:
+    report["confirmed_opportunity_count"] = len(report["confirmed_opportunities"])
+    report["opened_opportunity_count"] = len(report["opened_opportunities"])
+    report["rejected_by_position_capacity_count"] = len(report["rejected_by_position_capacity"])
+    report["not_traded_opportunity_count"] = len(report["not_traded_opportunities"])
+    report["execution_uncertain_opportunity_count"] = len(report["execution_uncertain_opportunities"])
+
+
 def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     api = client or ToobitFuturesClient()
     one_shot_test_requested = os.getenv("TOOBIT_ONE_SHOT_TEST_ENTRY", "").lower() == "true"
-    report = run_scan(api, random_test_mode=one_shot_test_requested)
-    candidate = report.get("best_signal")
+    scan_report = run_scan(api, random_test_mode=one_shot_test_requested)
+
+    # The scanner now provides every qualifying signal, not only the top ten
+    # display candidates. Keep best_signal as the sole normal entry selection.
+    confirmed_opportunities = [] if one_shot_test_requested else list(
+        scan_report.get("all_signal_candidates") or []
+    )
+    candidate = scan_report.get("best_signal")
+    if not one_shot_test_requested and not confirmed_opportunities and candidate:
+        # Compatibility with older scanner output and isolated unit-test fixtures.
+        confirmed_opportunities = [candidate]
+    if not one_shot_test_requested and candidate is None and confirmed_opportunities:
+        candidate = confirmed_opportunities[0]
+
     if one_shot_test_requested:
-        random_candidates = report.get("random_test_entry_candidates") or []
+        random_candidates = scan_report.get("random_test_entry_candidates") or []
         if random_candidates:
             selected = secrets.choice(random_candidates)
             candidate = {
@@ -61,6 +99,26 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
             }
         else:
             candidate = None
+
+    opportunity_report: dict[str, Any] = {
+        "scan_completed": True,
+        "confirmed_opportunities": confirmed_opportunities,
+        "confirmed_opportunity_count": len(confirmed_opportunities),
+        "opened_opportunities": [],
+        "opened_opportunity_count": 0,
+        "rejected_by_position_capacity": [],
+        "rejected_by_position_capacity_count": 0,
+        "not_traded_opportunities": [],
+        "not_traded_opportunity_count": 0,
+        "execution_uncertain_opportunities": [],
+        "execution_uncertain_opportunity_count": 0,
+        "entry_policy": "At most the highest-ranked signal is submitted per execution cycle.",
+    }
+
+    def finish() -> dict:
+        _refresh_opportunity_counts(opportunity_report)
+        return result
+
     # Live mode requires both explicit repository gates and both API credentials.
     auto_entry_enabled = os.getenv("TOOBIT_AUTO_ENTRY_ENABLED", "").lower() == "true"
     live_trading_enabled = os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() == "true"
@@ -79,7 +137,9 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         "selected_signal": candidate,
         "one_shot_test_entry_requested": one_shot_test_requested,
         "execution": None,
+        "opportunity_report": opportunity_report,
     }
+
     if not candidate:
         result["reason"] = (
             "No valid, liquid, sufficiently tight-spread contract with a non-zero closed-candle direction; no test order sent"
@@ -88,120 +148,310 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
              if live_ready else
              "No qualifying signal; live execution is not fully enabled or credentials are unavailable")
         )
-        return result
+        return finish()
+
     if not live_enabled:
         result["reason"] = "Automatic entry gates are disabled; signal/test candidate is preview only"
-        return result
+        if confirmed_opportunities:
+            disabled = []
+            if not auto_entry_enabled:
+                disabled.append("TOOBIT_AUTO_ENTRY_ENABLED is false")
+            if not live_trading_enabled:
+                disabled.append("TOOBIT_LIVE_TRADING_ENABLED is false")
+            _record_opportunity_outcomes(
+                opportunity_report, "not_traded_opportunities", confirmed_opportunities,
+                reason_code="LIVE_ENTRY_GATES_DISABLED",
+                reason="; ".join(disabled),
+            )
+        return finish()
 
     if not credentials_available:
-        raise RuntimeError("Live entry enabled but API credentials are unavailable")
+        result["mode"] = "LIVE_NOT_READY"
+        result["reason"] = "Live entry gates are enabled but API credentials are unavailable"
+        _record_opportunity_outcomes(
+            opportunity_report, "not_traded_opportunities", confirmed_opportunities,
+            reason_code="API_CREDENTIALS_UNAVAILABLE",
+            reason=result["reason"],
+        )
+        return finish()
 
     # Reconcile the UTC-day loss limit before any live entry attempt. Fail closed
-    # if account PnL cannot be fetched or validated.
+    # and report the confirmed signals if the risk check cannot be completed.
     now_ms = int(time.time() * 1000)
-    daily_snapshot = api.get_daily_risk_snapshot(timestamp_ms=now_ms)
-    daily_state = update_daily_snapshot(
-        new_daily_state(utc_day_key(now_ms)), **daily_snapshot,
-    )
-    current_daily_pnl = daily_net_pnl(daily_state)
+    try:
+        daily_snapshot = api.get_daily_risk_snapshot(timestamp_ms=now_ms)
+        daily_state = update_daily_snapshot(
+            new_daily_state(utc_day_key(now_ms)), **daily_snapshot,
+        )
+        current_daily_pnl = daily_net_pnl(daily_state)
+    except Exception as exc:
+        result["mode"] = "DAILY_RISK_CHECK_FAILED"
+        result["reason"] = "Daily risk snapshot could not be verified; all new entries remain blocked"
+        result["execution_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
+        result["fatal_error"] = result["reason"]
+        _record_opportunity_outcomes(
+            opportunity_report, "not_traded_opportunities", confirmed_opportunities,
+            reason_code="DAILY_RISK_CHECK_FAILED",
+            reason=result["reason"],
+        )
+        return finish()
+
     if daily_loss_limit_hit(daily_state, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT):
         result["mode"] = "DAILY_RISK_LOCKED"
         result["reason"] = "Daily loss limit reached; new entries are blocked"
         result["daily_net_pnl_usdt"] = str(current_daily_pnl)
         result["daily_loss_limit_usdt"] = str(DEFAULT_DAILY_LOSS_LIMIT)
-        return result
+        _record_opportunity_outcomes(
+            opportunity_report, "not_traded_opportunities", confirmed_opportunities,
+            reason_code="DAILY_LOSS_LIMIT",
+            reason=result["reason"],
+        )
+        return finish()
 
     symbol = str(candidate["symbol"])
     side = str(candidate["side"]).upper()
     if side not in {"LONG", "SHORT"}:
-        raise RuntimeError("Invalid signal direction")
+        result["mode"] = "INVALID_SIGNAL"
+        result["reason"] = "Selected signal has an invalid direction"
+        _record_opportunity_outcomes(
+            opportunity_report, "not_traded_opportunities", [candidate],
+            reason_code="INVALID_SIGNAL_DIRECTION", reason=result["reason"],
+        )
+        remaining = [
+            item for item in confirmed_opportunities
+            if (item.get("symbol"), item.get("side")) != (candidate.get("symbol"), candidate.get("side"))
+        ]
+        _record_opportunity_outcomes(
+            opportunity_report, "not_traded_opportunities", remaining,
+            reason_code="NOT_SELECTED_BEST_SIGNAL",
+            reason="A higher-ranked signal was selected for this cycle.",
+            selected_symbol=symbol,
+        )
+        return finish()
+
     if not one_shot_test_requested:
         signal_time = int(candidate["signal_candle_open_time"])
         if now_ms - signal_time > 600_000:
-            raise RuntimeError("Signal is older than the permitted one-candle freshness window")
+            result["mode"] = "SIGNAL_TOO_OLD"
+            result["reason"] = "Selected signal is older than the permitted one-candle freshness window"
+            _record_opportunity_outcomes(
+                opportunity_report, "not_traded_opportunities", [candidate],
+                reason_code="SIGNAL_TOO_OLD", reason=result["reason"],
+            )
+            remaining = [
+                item for item in confirmed_opportunities
+                if (item.get("symbol"), item.get("side")) != (candidate.get("symbol"), candidate.get("side"))
+            ]
+            _record_opportunity_outcomes(
+                opportunity_report, "not_traded_opportunities", remaining,
+                reason_code="NOT_SELECTED_BEST_SIGNAL",
+                reason="The existing entry policy does not fall back to a lower-ranked signal.",
+                selected_symbol=symbol,
+            )
+            return finish()
 
     # Recheck the account-wide open-position cap before sizing/configuration.
-    positions = api.get_futures_positions()
-    open_count = count_open_positions(positions)
+    try:
+        positions = api.get_futures_positions()
+        open_count = count_open_positions(positions)
+    except Exception as exc:
+        result["mode"] = "OPEN_POSITION_CHECK_FAILED"
+        result["reason"] = "Open positions could not be reconciled; new entries remain blocked"
+        result["execution_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
+        result["fatal_error"] = result["reason"]
+        _record_opportunity_outcomes(
+            opportunity_report, "not_traded_opportunities", confirmed_opportunities,
+            reason_code="OPEN_POSITION_CHECK_FAILED", reason=result["reason"],
+        )
+        return finish()
+
     result["open_positions"] = open_count
     result["max_open_positions"] = MAX_OPEN_POSITIONS
     if open_count >= MAX_OPEN_POSITIONS:
+        result["mode"] = "MAX_POSITION_CAP_REACHED"
         result["reason"] = "Account already has the maximum two open positions; new entries are blocked"
-        return result
+        _record_opportunity_outcomes(
+            opportunity_report, "rejected_by_position_capacity", confirmed_opportunities,
+            reason_code="MAX_OPEN_POSITIONS",
+            reason=result["reason"],
+            open_positions=open_count,
+            max_open_positions=MAX_OPEN_POSITIONS,
+        )
+        return finish()
 
-    contract = api.get_contract(symbol)
-    mark = api.get_mark_price(symbol)
-    balances = api.get_futures_balance()
-    usdt = [row for row in balances if row.get("coin") == "USDT"]
-    if len(usdt) != 1:
-        raise RuntimeError("USDT Futures balance missing or ambiguous")
-    available = _d(usdt[0].get("availableBalance"), "available balance")
-    minimum, step = contract_quantity_rules(contract)
-    tiers = api.get_leverage_tiers(symbol, mark)
-    rates = api.get_commission_rates(symbol)
-    market = ToobitMarketData(api)
-    funding_rows = market.funding_rates()
-    funding = [row for row in funding_rows if row.get("symbol") == symbol]
-    if len(funding) != 1:
-        raise RuntimeError("Funding rate missing or ambiguous for selected contract")
-    rate = _d(funding[0]["rate"], "funding rate")
-    period = str(funding[0]["period"])
-    if not period:
-        raise RuntimeError("Funding period is missing")
-
-    plan = calculate_cost_aware_position_plan(
-        symbol=symbol,
-        risk_budget_usdt=RISK_CAP,
-        available_margin_usdt=available,
-        max_margin_fraction=MAX_MARGIN_FRACTION,
-        target_margin_usdt=TARGET_POSITION_MARGIN_USDT,
-        max_position_margin_usdt=MAX_POSITION_MARGIN_USDT,
-        max_stop_loss_usdt=MAX_STOP_LOSS_USDT,
-        entry_price=mark,
-        contract_multiplier=contract["contractMultiplier"],
-        quantity_step=step,
-        minimum_quantity=minimum,
-        leverage_tiers=tiers,
-        entry_fee_rate=rates["openTakerFee"],
-        exit_fee_rate=rates["closeTakerFee"],
-        slippage_rate_per_leg="0.003",
-        funding_rate_per_period=rate,
-        funding_periods_reserved=FUNDING_PERIODS_RESERVED,
-        initial_stop_roi_percent="-32",
+    # Record every lower-ranked signal too: current strategy deliberately submits
+    # only best_signal per cycle, even when spare capacity remains.
+    lower_ranked = [
+        item for item in confirmed_opportunities
+        if (item.get("symbol"), item.get("side")) != (candidate.get("symbol"), candidate.get("side"))
+    ]
+    _record_opportunity_outcomes(
+        opportunity_report, "not_traded_opportunities", lower_ranked,
+        reason_code="NOT_SELECTED_BEST_SIGNAL",
+        reason="A higher-ranked signal was selected; the current strategy submits at most one entry per cycle.",
+        selected_symbol=symbol,
     )
-    result["execution"] = {
-        "symbol": symbol,
-        "side": side,
-        "quantity_contracts": str(plan.position.quantity_contracts),
-        "leverage": plan.position.leverage,
-        "notional_usdt": str(plan.position.notional_usdt),
-        "margin_usdt": str(plan.position.margin_usdt),
-        "planned_stop_loss_usdt": str(plan.position.planned_stop_loss_usdt),
-        "reserved_costs_usdt": str(plan.costs.total_reserved_costs_usdt),
-        "total_planned_risk_usdt": str(plan.total_planned_risk_usdt),
-        "funding_period": period,
-        "funding_periods_reserved": FUNDING_PERIODS_RESERVED,
-    }
+
+    # Sizing, contract rules, funding, and leverage are all pre-entry checks.
+    # If one fails, record the selected opportunity explicitly and fail the job
+    # after printing its structured report.
+    try:
+        contract = api.get_contract(symbol)
+        mark = api.get_mark_price(symbol)
+        balances = api.get_futures_balance()
+        usdt = [row for row in balances if row.get("coin") == "USDT"]
+        if len(usdt) != 1:
+            raise RuntimeError("USDT Futures balance missing or ambiguous")
+        available = _d(usdt[0].get("availableBalance"), "available balance")
+        minimum, step = contract_quantity_rules(contract)
+        tiers = api.get_leverage_tiers(symbol, mark)
+        rates = api.get_commission_rates(symbol)
+        market = ToobitMarketData(api)
+        funding_rows = market.funding_rates()
+        funding = [row for row in funding_rows if row.get("symbol") == symbol]
+        if len(funding) != 1:
+            raise RuntimeError("Funding rate missing or ambiguous for selected contract")
+        rate = _d(funding[0]["rate"], "funding rate")
+        period = str(funding[0]["period"])
+        if not period:
+            raise RuntimeError("Funding period is missing")
+
+        plan = calculate_cost_aware_position_plan(
+            symbol=symbol,
+            risk_budget_usdt=RISK_CAP,
+            available_margin_usdt=available,
+            max_margin_fraction=MAX_MARGIN_FRACTION,
+            target_margin_usdt=TARGET_POSITION_MARGIN_USDT,
+            max_position_margin_usdt=MAX_POSITION_MARGIN_USDT,
+            max_stop_loss_usdt=MAX_STOP_LOSS_USDT,
+            entry_price=mark,
+            contract_multiplier=contract["contractMultiplier"],
+            quantity_step=step,
+            minimum_quantity=minimum,
+            leverage_tiers=tiers,
+            entry_fee_rate=rates["openTakerFee"],
+            exit_fee_rate=rates["closeTakerFee"],
+            slippage_rate_per_leg="0.003",
+            funding_rate_per_period=rate,
+            funding_periods_reserved=FUNDING_PERIODS_RESERVED,
+            initial_stop_roi_percent="-32",
+        )
+        result["execution"] = {
+            "symbol": symbol,
+            "side": side,
+            "quantity_contracts": str(plan.position.quantity_contracts),
+            "leverage": plan.position.leverage,
+            "notional_usdt": str(plan.position.notional_usdt),
+            "margin_usdt": str(plan.position.margin_usdt),
+            "planned_stop_loss_usdt": str(plan.position.planned_stop_loss_usdt),
+            "reserved_costs_usdt": str(plan.costs.total_reserved_costs_usdt),
+            "total_planned_risk_usdt": str(plan.total_planned_risk_usdt),
+            "funding_period": period,
+            "funding_periods_reserved": FUNDING_PERIODS_RESERVED,
+        }
+    except Exception as exc:
+        result["mode"] = "ENTRY_PREFLIGHT_BLOCKED"
+        result["reason"] = "Selected opportunity passed signal checks but failed an account/contract/risk preflight"
+        result["execution_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
+        result["fatal_error"] = result["reason"]
+        _record_opportunity_outcomes(
+            opportunity_report, "not_traded_opportunities", [candidate],
+            reason_code="EXECUTION_PREFLIGHT_FAILED",
+            reason=result["reason"],
+            error=result["execution_error"],
+        )
+        return finish()
 
     # Set leverage only after all read-only validations and only in explicitly
     # enabled live mode. Then entry wrapper installs/read-backs MARK_PRICE SL.
-    api.configure_leverage_for_plan(symbol, plan.position)
-    entry = api.place_ioc_entry_and_protect(
-        symbol=symbol,
-        side=side,
-        quantity_contracts=plan.position.quantity_contracts,
-        planned_total_risk_usdt=plan.total_planned_risk_usdt,
-        allow_live_order=True,
-    )
+    try:
+        api.configure_leverage_for_plan(symbol, plan.position)
+    except Exception as exc:
+        result["mode"] = "LEVERAGE_CONFIGURATION_FAILED"
+        result["reason"] = "Selected opportunity passed sizing but the exchange leverage configuration failed"
+        result["execution_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
+        result["fatal_error"] = result["reason"]
+        _record_opportunity_outcomes(
+            opportunity_report, "not_traded_opportunities", [candidate],
+            reason_code="LEVERAGE_CONFIGURATION_FAILED",
+            reason=result["reason"],
+            error=result["execution_error"],
+        )
+        return finish()
+
+    try:
+        entry = api.place_ioc_entry_and_protect(
+            symbol=symbol,
+            side=side,
+            quantity_contracts=plan.position.quantity_contracts,
+            planned_total_risk_usdt=plan.total_planned_risk_usdt,
+            allow_live_order=True,
+        )
+    except Exception as exc:
+        result["mode"] = "ENTRY_SUBMISSION_UNCERTAIN"
+        result["reason"] = "Entry submission raised an error; exchange position/order state must be reconciled before retrying"
+        result["execution_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
+        result["fatal_error"] = result["reason"]
+        _record_opportunity_outcomes(
+            opportunity_report, "execution_uncertain_opportunities", [candidate],
+            reason_code="ENTRY_SUBMISSION_UNCERTAIN",
+            reason=result["reason"],
+            error=result["execution_error"],
+        )
+        return finish()
+
     result["mode"] = "LIVE_TEST_ENTRY_ATTEMPTED" if one_shot_test_requested else "LIVE_ENTRY_ATTEMPTED"
     result["execution"]["entry_result"] = entry
     result["entry_orders_sent"] = 1 if entry.get("opened") else 0
-    return result
+    if entry.get("opened"):
+        opportunity_report["opened_opportunities"].append({
+            **candidate,
+            "entry_price": entry.get("actualEntryPrice"),
+            "quantity": entry.get("actualQuantity"),
+            "initial_stop_price": entry.get("initialStopPrice"),
+        })
+    else:
+        entry_status = entry.get("entry", {}).get("status")
+        _record_opportunity_outcomes(
+            opportunity_report, "not_traded_opportunities", [candidate],
+            reason_code="ENTRY_NOT_OPENED",
+            reason="The entry wrapper did not confirm that a protected position was opened.",
+            entry_status=entry_status,
+        )
+    return finish()
 
 
 def main() -> None:
-    result = run_cycle()
+    try:
+        result = run_cycle()
+    except Exception as exc:
+        # A scan-level/safe-mode failure means the opportunity list is incomplete;
+        # make that explicit rather than looking like a completed zero-signal scan.
+        result = {
+            "mode": "CYCLE_FAILED",
+            "entry_orders_sent": 0,
+            "opportunity_report": {
+                "scan_completed": False,
+                "confirmed_opportunities": [],
+                "confirmed_opportunity_count": 0,
+                "opened_opportunities": [],
+                "opened_opportunity_count": 0,
+                "rejected_by_position_capacity": [],
+                "rejected_by_position_capacity_count": 0,
+                "not_traded_opportunities": [],
+                "not_traded_opportunity_count": 0,
+                "execution_uncertain_opportunities": [],
+                "execution_uncertain_opportunity_count": 0,
+                "incomplete_reason": "The scan/execution cycle failed before a complete opportunity report could be produced.",
+            },
+            "execution_error": f"{type(exc).__name__}: {str(exc)[:240]}",
+        }
+        print(json.dumps(result, indent=2, default=str, sort_keys=True))
+        raise
+
     print(json.dumps(result, indent=2, default=str, sort_keys=True))
+    if result.get("fatal_error"):
+        raise RuntimeError(result["fatal_error"])
     if result["mode"] == "WAITING_FOR_SIGNAL":
         print("ENTRY_WAITING_FOR_SIGNAL: no orders were sent.")
     elif result["mode"] == "PREVIEW_ONLY":

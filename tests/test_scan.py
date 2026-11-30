@@ -21,6 +21,8 @@ class ReadOnlyScanTests(unittest.TestCase):
         self.assertEqual(report["failed_contracts"], 0)
         self.assertEqual(report["entry_orders_sent"], 0)
         self.assertIsNone(report["best_signal"])
+        self.assertEqual(report["all_signal_candidates"], [])
+        self.assertEqual(report["all_signal_candidate_count"], 0)
         self.assertEqual(len(report["strategy_diagnostics"]["selection_rules"]), 2)
         self.assertNotIn("place_order", str(client.method_calls))
         market.funding_rates.assert_not_called()

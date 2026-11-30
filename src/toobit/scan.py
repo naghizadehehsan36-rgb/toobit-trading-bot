@@ -147,11 +147,13 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             f"({failures}/{len(universe)}); safe mode. "
             f"reasons={dict(failure_reasons.most_common(8))}"
         )
-    longs = sorted((r for r in candidates if r["side"] == "LONG"),
-                   key=lambda r: r["score"], reverse=True)[:10]
-    shorts = sorted((r for r in candidates if r["side"] == "SHORT"),
-                    key=lambda r: r["score"], reverse=True)[:10]
-    ranked = sorted(longs + shorts, key=lambda r: r["score"], reverse=True)
+    all_longs = sorted((r for r in candidates if r["side"] == "LONG"),
+                       key=lambda r: r["score"], reverse=True)
+    all_shorts = sorted((r for r in candidates if r["side"] == "SHORT"),
+                        key=lambda r: r["score"], reverse=True)
+    ranked_all = sorted(all_longs + all_shorts, key=lambda r: r["score"], reverse=True)
+    longs = all_longs[:10]
+    shorts = all_shorts[:10]
     return _json_safe({
         "mode": "READ_ONLY",
         "server_time_ms": server_time,
@@ -169,7 +171,12 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         },
         "long_candidates": longs,
         "short_candidates": shorts,
-        "best_signal": ranked[0] if ranked else None,
+        # Keep every confirmed signal for the execution-cycle audit report.
+        # The legacy display lists remain capped at ten per direction and the
+        # best_signal selection/entry priority is unchanged.
+        "all_signal_candidates": ranked_all,
+        "all_signal_candidate_count": len(ranked_all),
+        "best_signal": ranked_all[0] if ranked_all else None,
         "test_entry_candidates": _json_safe(sorted(test_entry_candidates, key=lambda r: r["score"], reverse=True)[:10]),
         "entry_orders_sent": 0,
         "note": "Read-only scan. Only the two requested momentum criteria select signals; data validation, spread, account, sizing, order-book depth, and stop-loss controls remain execution safeguards.",
