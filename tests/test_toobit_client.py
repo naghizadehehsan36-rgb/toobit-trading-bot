@@ -282,8 +282,8 @@ class ToobitFuturesClientTests(unittest.TestCase):
 
     def test_configure_leverage_switches_cross_to_isolated_and_verifies(self):
         plan = PositionPlan(
-            leverage=5, quantity_contracts=Decimal("1"), notional_usdt=Decimal("100"),
-            margin_usdt=Decimal("20"), planned_stop_loss_usdt=Decimal("6.4"),
+            leverage=10, quantity_contracts=Decimal("1"), notional_usdt=Decimal("100"),
+            margin_usdt=Decimal("10"), planned_stop_loss_usdt=Decimal("3.2"),
             stop_roi_percent=Decimal("-32"),
         )
         self.client.get_futures_positions = Mock(return_value=[])
@@ -310,7 +310,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
             {"symbol": "BTC-SWAP-USDT", "marginType": "ISOLATED"}, signed=True
         )
         self.assertTrue(result["marginMode"]["changed"])
-        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 5)
+        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 10)
 
     def test_cross_margin_switch_refuses_open_orders_without_posting(self):
         self.client.get_account_leverage = Mock(return_value={
