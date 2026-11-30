@@ -50,15 +50,17 @@ def _trade_flow_imbalance(rows: list[dict[str, Any]]) -> tuple[Decimal, Decimal,
     sell = Decimal("0")
     for row in rows:
         notional = _decimal(row["p"], "trade price") * _decimal(row["q"], "trade quantity")
-        if notional < 0:
-            raise ValueError("negative trade notional")
+        if _decimal(row["p"], "trade price") <= 0 or _decimal(row["q"], "trade quantity") <= 0 or notional <= 0:
+            raise ValueError("trade price and quantity must be positive")
         # Toobit ibm=True means buyer was maker, so the aggressive taker was a seller.
         if row["ibm"]:
             sell += notional
         else:
             buy += notional
     total = buy + sell
-    imbalance = (buy - sell) / total if total > 0 else Decimal("0")
+    if total <= 0:
+        raise ValueError("recent trades contain no positive quote volume")
+    imbalance = (buy - sell) / total
     return imbalance, buy, sell
 
 
@@ -150,7 +152,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             )
             candidates.extend(found)
 
-            # Explicit one-shot test candidates bypass only the +/-10% momentum
+            # Explicit one-shot test candidates bypass only the +/-6% momentum
             # threshold. Contract status, USDT quote, turnover, closed-candle
             # integrity, spread, book, and all execution/account/risk gates remain.
             spread_pct = (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100")
