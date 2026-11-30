@@ -68,5 +68,45 @@ class ReadOnlyScanTests(unittest.TestCase):
         market.open_interest.assert_not_called()
 
 
+    @patch("toobit.scan.time.time", return_value=1_700_000_000)
+    @patch("toobit.scan._check_clock")
+    @patch("toobit.scan.ToobitMarketData")
+    def test_many_stale_order_books_skip_symbols_without_market_wide_safe_mode(
+        self, market_cls, _clock, _time
+    ):
+        client = Mock()
+        symbols = [f"TEST{i}-SWAP-USDT" for i in range(5)]
+        client.get_exchange_info.return_value = {"contracts": [
+            {"symbol": symbol, "status": "TRADING", "inverse": False, "quoteAsset": "USDT"}
+            for symbol in symbols
+        ]}
+        market = market_cls.return_value
+        market.server_time.side_effect = [1_700_000_000_000, 1_700_000_000_000]
+        market.contract_tickers_24h.return_value = [
+            {"s": symbol, "qv": "2000000"} for symbol in symbols
+        ]
+        market.klines.return_value = []
+        market.depth.return_value = {
+            "t": 1_699_999_997_000,
+            "b": [["99.9", "10"]],
+            "a": [["100.1", "10"]],
+        }
+
+        report = run_scan(client)
+
+        self.assertEqual(report["mode"], "READ_ONLY")
+        self.assertEqual(report["eligible_contracts"], 5)
+        self.assertEqual(report["stale_order_book_contracts"], 5)
+        self.assertEqual(report["systemic_market_data_failures"], 0)
+        self.assertEqual(report["failed_contracts"], 5)
+        self.assertEqual(report["analyzed_contracts"], 0)
+        self.assertEqual(
+            report["non_fatal_failure_reasons"]["stale_order_book_timestamp_symbol_skipped"],
+            5,
+        )
+        self.assertEqual(report["entry_orders_sent"], 0)
+
+
+
 if __name__ == "__main__":
     unittest.main()
