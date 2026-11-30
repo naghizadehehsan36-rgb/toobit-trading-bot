@@ -43,22 +43,22 @@ class MarketAnalysisTests(unittest.TestCase):
             best_ask=str(Decimal(closes[-1]) * Decimal("1.0001")), book_time_ms=now,
         )
 
-    def test_more_than_10_percent_rise_selects_long(self):
-        closes = ["100"] * 6 + ["111"] + ["111"] * 5
+    def test_more_than_6_percent_rise_selects_long(self):
+        closes = ["100"] * 6 + ["107"] + ["107"] * 5
         result = self.analyze(closes)
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["side"], "LONG")
-        self.assertGreater(result[0]["price_move_30m_pct"], Decimal("10"))
+        self.assertGreater(result[0]["price_move_30m_pct"], Decimal("6"))
 
-    def test_more_than_10_percent_drop_selects_short(self):
-        closes = ["100"] * 6 + ["89"] + ["89"] * 5
+    def test_more_than_6_percent_drop_selects_short(self):
+        closes = ["100"] * 6 + ["93"] + ["93"] * 5
         result = self.analyze(closes)
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["side"], "SHORT")
-        self.assertLess(result[0]["price_move_30m_pct"], Decimal("-10"))
+        self.assertLess(result[0]["price_move_30m_pct"], Decimal("-6"))
 
-    def test_exactly_10_percent_does_not_qualify(self):
-        closes = ["100"] * 6 + ["110"] + ["110"] * 5
+    def test_exactly_6_percent_does_not_qualify(self):
+        closes = ["100"] * 6 + ["106"] + ["106"] * 5
         self.assertEqual(self.analyze(closes), [])
 
     def test_24h_turnover_must_be_strictly_above_one_million(self):
