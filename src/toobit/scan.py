@@ -147,8 +147,75 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             f"({failures}/{len(universe)}); safe mode. "
             f"reasons={dict(failure_reasons.most_common(8))}"
         )
+    # Best-effort analytics enrich already-qualified signals. Missing analytics
+    # never removes a signal or changes any execution/risk gate.
+    if candidates:
+        funding_by_symbol: dict[str, dict] = {}
+        try:
+            funding_by_symbol = {
+                row["symbol"]: row for row in market.funding_rates()
+                if isinstance(row, dict) and isinstance(row.get("symbol"), str)
+            }
+        except Exception:
+            funding_by_symbol = {}
+
+        for item in candidates:
+            context: dict[str, Any] = {
+                "funding_rate": None, "funding_period": None,
+                "open_interest_size": None, "long_short_ratio": None,
+                "long_account_ratio": None, "short_account_ratio": None,
+                "analytics_available": [], "analytics_unavailable": [],
+            }
+            funding = funding_by_symbol.get(item["symbol"])
+            if funding is not None:
+                try:
+                    context["funding_rate"] = _decimal(funding["rate"], "funding rate")
+                    context["funding_period"] = str(funding.get("period") or "")
+                    context["analytics_available"].append("funding_rate")
+                except (KeyError, ValueError, TypeError):
+                    context["analytics_unavailable"].append("funding_rate")
+            else:
+                context["analytics_unavailable"].append("funding_rate")
+
+            try:
+                oi = market.open_interest(item["symbol"])
+                context["open_interest_size"] = _decimal(oi["size"], "open interest")
+                context["analytics_available"].append("open_interest")
+            except Exception:
+                context["analytics_unavailable"].append("open_interest")
+
+            try:
+                ratio = market.long_short_ratio(item["symbol"], period="5m")
+                long_share = _decimal(ratio["longAccount"], "long account ratio")
+                short_share = _decimal(ratio["shortAccount"], "short account ratio")
+                ls_ratio = _decimal(ratio["longShortRatio"], "long/short ratio")
+                if not (Decimal("0") <= long_share <= Decimal("1")
+                        and Decimal("0") <= short_share <= Decimal("1")
+                        and long_share + short_share > 0 and ls_ratio > 0):
+                    raise ValueError("invalid long/short ratio values")
+                context["long_short_ratio"] = ls_ratio
+                context["long_account_ratio"] = long_share
+                context["short_account_ratio"] = short_share
+                context["analytics_available"].append("long_short_ratio")
+            except Exception:
+                context["analytics_unavailable"].append("long_short_ratio")
+
+            # Bounded adjustment (maximum +/-5%): momentum remains the
+            # qualification rule; context only helps rank close candidates.
+            context_score = Decimal("0")
+            if context["funding_rate"] is not None:
+                signed_funding = context["funding_rate"] if item["side"] == "LONG" else -context["funding_rate"]
+                context_score += max(Decimal("-1"), min(Decimal("1"), -signed_funding / Decimal("0.001"))) * Decimal("0.5")
+            if context["long_account_ratio"] is not None:
+                crowded_share = context["long_account_ratio"] if item["side"] == "LONG" else context["short_account_ratio"]
+                context_score += max(Decimal("-1"), min(Decimal("1"), (Decimal("0.5") - crowded_share) / Decimal("0.25"))) * Decimal("0.5")
+            context["context_score"] = context_score
+            item["analytics"] = context
+            item["priority_score"] = item["score"] * (Decimal("1") + context_score * Decimal("0.05"))
+
+    rank_key = lambda r: (r.get("priority_score", r["score"]), r["score"])
     all_longs = sorted((r for r in candidates if r["side"] == "LONG"),
-                       key=lambda r: r["score"], reverse=True)
+                       key=rank_key, reverse=True)
     all_shorts = sorted((r for r in candidates if r["side"] == "SHORT"),
                         key=lambda r: r["score"], reverse=True)
     ranked_all = sorted(all_longs + all_shorts, key=lambda r: r["score"], reverse=True)
@@ -168,6 +235,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
                 "24h quote turnover strictly greater than 1,000,000 USDT",
                 "absolute move strictly greater than 10% over the last 30 minutes",
             ],
+            "analytics_context": "Best-effort Toobit funding, open-interest, and 5m global long/short data enrich ranking only; unavailable analytics never block a signal.",
         },
         "long_candidates": longs,
         "short_candidates": shorts,
@@ -179,7 +247,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         "best_signal": ranked_all[0] if ranked_all else None,
         "test_entry_candidates": _json_safe(sorted(test_entry_candidates, key=lambda r: r["score"], reverse=True)[:10]),
         "entry_orders_sent": 0,
-        "note": "Read-only scan. Only the two requested momentum criteria select signals; data validation, spread, account, sizing, order-book depth, and stop-loss controls remain execution safeguards.",
+        "note": "Read-only scan. Momentum and turnover remain the only signal qualification rules. Funding, open interest, and long/short ratio are best-effort ranking context only; missing analytics never veto a signal. Existing execution safeguards are unchanged.",
     })
 
 

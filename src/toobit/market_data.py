@@ -90,6 +90,23 @@ class ToobitMarketData:
                 raise ToobitAPIError("Funding-rate row is missing symbol, rate, or period")
         return data
 
+    def long_short_ratio(self, symbol: str, *, period: str = "5m") -> dict[str, Any]:
+        """Return the latest global account long/short ratio for one futures contract."""
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        if period not in {"5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"}:
+            raise ValueError("unsupported long/short ratio period")
+        data = self.client._request(
+            "GET", "/quote/v1/globalLongShortAccountRatio",
+            {"symbol": symbol, "period": period, "limit": 1},
+        )
+        if not isinstance(data, list):
+            raise ToobitAPIError("Invalid long/short ratio response")
+        rows = [row for row in data if isinstance(row, dict) and row.get("symbol") == symbol]
+        if len(rows) != 1 or not {"longShortRatio", "longAccount", "shortAccount"}.issubset(rows[0]):
+            raise ToobitAPIError("Missing or ambiguous long/short ratio data")
+        return rows[0]
+
     def open_interest(self, symbol: str) -> dict[str, Any]:
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
