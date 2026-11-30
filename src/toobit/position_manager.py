@@ -1,4 +1,4 @@
-"""One-cycle live manager for up to two isolated positions with Mark Price trailing stops."""
+"""One-cycle live manager for up to five isolated positions with Mark Price trailing stops."""
 from __future__ import annotations
 
 import os
@@ -14,6 +14,7 @@ from .daily_risk import (
 from .position_state import (
     load_position_states, position_key, save_position_states, update_position_peak,
 )
+from .position_limits import MAX_OPEN_POSITIONS
 from .risk import stop_price_from_entry
 
 
@@ -21,7 +22,7 @@ class PositionManagementError(RuntimeError):
     """Raised when a live position cannot be reconciled safely."""
 
 
-MAX_MANAGED_POSITIONS = 2
+MAX_MANAGED_POSITIONS = MAX_OPEN_POSITIONS
 
 
 def manage_position_once(
@@ -32,7 +33,7 @@ def manage_position_once(
     timestamp_ms: int | None = None,
     daily_loss_limit_usdt: str | Decimal = "6.00",
 ) -> dict[str, Any]:
-    """Reconcile and independently manage up to two open isolated positions.
+    """Reconcile and independently manage up to five open isolated positions.
 
     Each position has its own persisted peak ROI and stop milestone. The daily
     account loss lock remains account-wide and blocks new entries; it does not
