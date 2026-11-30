@@ -74,7 +74,7 @@ def analyze_symbol(
 ) -> list[dict]:
     """Signal only when the last closed 5m close moved >6% over 30 minutes.
 
-    The 24h quote turnover must be strictly greater than 1,000,000 USDT.
+    The 24h quote turnover must be at least 1,000,000 USDT.
     Data-integrity and execution-quality checks are retained as safety controls,
     not additional momentum-selection indicators.
     """
@@ -94,8 +94,8 @@ def analyze_symbol(
         reject("spread_above_0.15_percent_execution_safety")
         return []
     turnover = D(str(volume_24h_usdt))
-    if not turnover.is_finite() or turnover <= D("1000000"):
-        reject("24h_quote_volume_not_above_1m_usdt")
+    if not turnover.is_finite() or turnover < D("1000000"):
+        reject("24h_quote_volume_below_1m_usdt")
         return []
     if len(candles) < 7:
         raise ValueError("at least seven closed 5m candles are required for a 30m comparison")
