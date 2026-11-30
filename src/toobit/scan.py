@@ -86,17 +86,6 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         and isinstance(row.get("symbol"), str)
     }
 
-    # Manual one-shot test mode deliberately bypasses market-signal, turnover,
-    # spread, candle, and order-book selection rules. It only enumerates
-    # exchange-listed, currently trading USDT-margined linear contracts.
-    if random_test_mode:
-        return _json_safe({
-            "mode": "RANDOM_TEST_SELECTION",
-            "eligible_contracts": len(contracts),
-            "random_test_entry_candidates": [{"symbol": symbol} for symbol in sorted(contracts)],
-            "entry_orders_sent": 0,
-            "note": "Random test selection only; execution/account/risk and exchange validity safeguards are enforced downstream.",
-        })
     tickers = market.contract_tickers_24h()
     if contracts and not tickers:
         raise ToobitAPIError("24h ticker feed returned no rows; safe mode")
@@ -117,6 +106,20 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         except (ValueError, KeyError, TypeError):
             exclusions["invalid_24h_quote_volume"] += 1
     universe.sort(key=lambda item: item[1], reverse=True)
+
+    # Manual one-shot test mode bypasses momentum, spread, candle and book
+    # selection, but it must still respect the minimum 24h quote turnover.
+    if random_test_mode:
+        return _json_safe({
+            "mode": "RANDOM_TEST_SELECTION",
+            "eligible_contracts": len(universe),
+            "random_test_entry_candidates": [
+                {"symbol": symbol, "volume_24h_usdt": turnover}
+                for symbol, turnover in universe
+            ],
+            "entry_orders_sent": 0,
+            "note": "Random test selection enforces the 1,000,000 USDT minimum 24h turnover; other signal-selection rules are bypassed, while execution/account/risk safeguards remain enforced downstream.",
+        })
 
     candidates: list[dict] = []
     test_entry_candidates: list[dict] = []
