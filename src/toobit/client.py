@@ -28,6 +28,7 @@ from .sizing import PositionPlan, calculate_position_plan, contract_quantity_rul
 from .execution_guard import build_ioc_limit_plan
 from .risk import stop_price_from_entry
 from .position_state import create_position_state, save_position_state
+from .position_limits import MAX_OPEN_POSITIONS
 from .daily_risk import DEFAULT_DAILY_LOSS_LIMIT, daily_loss_limit_hit, new_daily_state, update_daily_snapshot, utc_day_key
 
 
@@ -1019,7 +1020,7 @@ class ToobitFuturesClient:
         if account.get("marginType") != "ISOLATED":
             raise ToobitAPIError("IOC entry refused: account margin mode is not ISOLATED")
 
-        # Enforce the account-wide two-position cap again immediately before
+        # Enforce the shared account-wide position cap again immediately before
         # submission. A position on this same symbol always blocks duplicate exposure.
         positions = self.get_futures_positions()
         open_positions = [
@@ -1030,9 +1031,10 @@ class ToobitFuturesClient:
             raise ToobitAPIError(
                 f"An open position already exists for {symbol}; duplicate-symbol entry refused"
             )
-        if len(open_positions) >= 2:
+        if len(open_positions) >= MAX_OPEN_POSITIONS:
             raise ToobitAPIError(
-                "Account already has the maximum two open positions; new entry refused"
+                f"Account already has the maximum {MAX_OPEN_POSITIONS} open positions; "
+                "new entry refused"
             )
 
         # Pending regular orders and STOP plan orders could independently

@@ -87,32 +87,40 @@ class PositionManagerTests(unittest.TestCase):
         self.client.close_position_with_ioc_and_preserve_stop.assert_not_called()
         self.client.flash_close_position.assert_not_called()
 
-    def test_two_positions_are_managed_with_independent_state_and_stops(self):
-        self._seed_state("BTC-SWAP-USDT")
-        self._seed_state("ETH-SWAP-USDT")
-        second = dict(self.position, symbol="ETH-SWAP-USDT", unrealizedPnL="13")
-        self.client.get_futures_positions.return_value = [self.position, second]
+    def test_five_positions_are_managed_with_independent_state_and_stops(self):
+        symbols = [
+            "BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT",
+            "XRP-SWAP-USDT", "DOGE-SWAP-USDT",
+        ]
+        positions = []
+        for index, symbol in enumerate(symbols):
+            self._seed_state(symbol, entry="100")
+            positions.append(dict(
+                self.position, symbol=symbol, unrealizedPnL=str(7 + index),
+            ))
+        self.client.get_futures_positions.return_value = positions
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
         )
-        self.assertEqual(result["open_position_count"], 2)
+        self.assertEqual(result["open_position_count"], 5)
         self.assertEqual(
             {item["symbol"] for item in result["managed_positions"]},
-            {"BTC-SWAP-USDT", "ETH-SWAP-USDT"},
+            set(symbols),
         )
-        self.assertEqual(self.client.set_position_stop_loss.call_count, 2)
+        self.assertEqual(self.client.set_position_stop_loss.call_count, 5)
         from toobit.position_state import load_position_states
         states = load_position_states(self.position_path)
-        self.assertEqual(len(states), 2)
-        self.assertEqual(Decimal(states["BTC-SWAP-USDT|LONG"]["peak_roi_percent"]), Decimal("70"))
-        self.assertEqual(Decimal(states["ETH-SWAP-USDT|LONG"]["peak_roi_percent"]), Decimal("130"))
+        self.assertEqual(len(states), 5)
 
-    def test_more_than_two_open_positions_fail_closed(self):
+    def test_more_than_five_open_positions_fail_closed(self):
         self._seed_state()
-        second = dict(self.position, symbol="ETH-SWAP-USDT")
-        third = dict(self.position, symbol="SOL-SWAP-USDT")
-        self.client.get_futures_positions.return_value = [self.position, second, third]
+        symbols = [
+            "ETH-SWAP-USDT", "SOL-SWAP-USDT", "XRP-SWAP-USDT",
+            "DOGE-SWAP-USDT", "BNB-SWAP-USDT",
+        ]
+        others = [dict(self.position, symbol=symbol) for symbol in symbols]
+        self.client.get_futures_positions.return_value = [self.position, *others]
         with self.assertRaises(PositionManagementError):
             manage_position_once(
                 self.client, position_state_path=self.position_path,

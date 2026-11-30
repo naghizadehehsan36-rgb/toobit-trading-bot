@@ -9,7 +9,7 @@ A Python bot foundation for Toobit USDT-M perpetual futures.
 - `src/toobit/market_analysis.py` validates completed candles, builds 15m/1h bars, calculates ATR(14), EMA20/EMA50, checks 9-candle breakouts, 24h turnover, volume expansion, spread, funding extremes, and the approved ATR entry-distance / oversized-candle rules.
 - `src/toobit/scoring.py` implements direction-specific 0–100 component scores using Decimal arithmetic: 30% five-minute movement, 30% fifteen-minute movement, 25% volume expansion, and 15% one-hour trend. Movement scores interpolate from the required threshold to 3× that threshold; volume from 1.5× to 4.5× prior-20-candle mean; trend from 0.3% to 1.5%. Minimum total score is 65.
 - `src/toobit/scan.py` produces a read-only watchlist, at most 10 Long and 10 Short candidates, and the strongest candidate. It has no order-placement calls. The signal-frequency calibration uses 0.6% / 1.0% minimum 5m / 15m moves (subject to ATR floors), at least 1.5× prior-20-candle volume, a 0.3% one-hour directional move, and a 9-candle breakout.
-- `.github/workflows/toobit-market-scan.yml` runs the scan every five minutes and can also be started manually. It uses public market-data endpoints and no API secrets. The separate `.github/workflows/toobit-auto-entry.yml` runs the gated signal-to-entry cycle every five minutes; it selects only the strongest signal and allows up to two account-wide open positions and blocks further entries at that limit.
+- `.github/workflows/toobit-market-scan.yml` runs the scan every five minutes and can also be started manually. It uses public market-data endpoints and no API secrets. The separate `.github/workflows/toobit-auto-entry.yml` runs the gated signal-to-entry cycle every five minutes; it selects only the strongest signal and allows up to five account-wide open positions, blocking further entries at that limit.
 - The 20-trades-per-week objective is a monitoring target, not a quota or guarantee. No trade is forced when the market offers no qualifying setup; actual filled entries can be lower because IOC limits may not fill and the account may already have one open position. Measure candidate counts, IOC fill rates, and closed positions over several weeks before judging whether the target is met.
 
 ## Live leverage API integration
@@ -67,7 +67,7 @@ The `Python tests` GitHub Actions workflow runs the unit-test suite on pushes to
 
 ## Live trading status
 
-The five-minute gated entry cycle, IOC order placement, immediate MARK_PRICE stop protection, persisted position state, and scheduled position manager are implemented in code. Whether live entry is actually enabled depends on the repository variables and protected API secrets; their current values were not inspected in this change. Unit and mocked integration tests cannot substitute for a carefully monitored live-position validation. Do not weaken the 6.00 USDT all-in per-trade risk cap, 2.00 USDT target/maximum position-margin cap, 0.64 USDT stop-loss cap, 6.00 USDT daily loss limit, account-wide maximum-two-open-positions invariant, isolated-margin requirement, 0.30% IOC slippage cap, 3× depth requirement, or exchange-side MARK_PRICE stop verification merely to hit a weekly trade-count target.
+The five-minute gated entry cycle, IOC order placement, immediate MARK_PRICE stop protection, persisted position state, and scheduled position manager are implemented in code. Whether live entry is actually enabled depends on the repository variables and protected API secrets; their current values were not inspected in this change. Unit and mocked integration tests cannot substitute for a carefully monitored live-position validation. Do not weaken the 6.00 USDT all-in per-trade risk cap, 2.00 USDT target/maximum position-margin cap, 0.64 USDT stop-loss cap, 6.00 USDT daily loss limit, account-wide maximum-five-open-positions invariant, isolated-margin requirement, 0.30% IOC slippage cap, 3× depth requirement, or exchange-side MARK_PRICE stop verification merely to hit a weekly trade-count target.
 
 
 ### One-shot live test entry (manual dispatch only)
@@ -80,7 +80,7 @@ independently randomizes LONG or SHORT. It does not use momentum, turnover,
 spread, candle, or order-book rules to choose the symbol or direction. This is
 not an unrestricted exchange order: mandatory execution/account protections
 remain active, including valid contract metadata, daily-loss lock, available
-margin allocation, maximum two account-wide positions, exchange risk-tier and
+margin allocation, maximum five account-wide positions, exchange risk-tier and
 minimum-quantity checks, 2.00 USDT maximum position margin, 0.64 USDT initial
 stop-loss cap, 6.00 USDT all-in risk ceiling, LIMIT/IOC slippage and depth
 preflight, and verified exchange-side MARK_PRICE stop protection. If any

@@ -94,7 +94,11 @@ class EntryCycleTests(unittest.TestCase):
             "funding_paid_usdt": Decimal("0"),
         }
         api.get_futures_positions.return_value = [
-            {"position": "0.01"}, {"position": "-0.02"},
+            {"symbol": "BTC-SWAP-USDT", "position": "0.01"},
+            {"symbol": "ETH-SWAP-USDT", "position": "-0.02"},
+            {"symbol": "SOL-SWAP-USDT", "position": "0.03"},
+            {"symbol": "XRP-SWAP-USDT", "position": "-0.04"},
+            {"symbol": "DOGE-SWAP-USDT", "position": "0.05"},
         ]
         with patch.dict(os.environ, {
             "TOOBIT_AUTO_ENTRY_ENABLED": "true",
@@ -104,7 +108,7 @@ class EntryCycleTests(unittest.TestCase):
             result = run_cycle(api)
 
         self.assertEqual(result["mode"], "MAX_POSITION_CAP_REACHED")
-        self.assertEqual(result["open_positions"], 2)
+        self.assertEqual(result["open_positions"], 5)
         audit = result["opportunity_report"]
         self.assertEqual(audit["confirmed_opportunity_count"], 2)
         self.assertEqual(audit["rejected_by_position_capacity_count"], 2)

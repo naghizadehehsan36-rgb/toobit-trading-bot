@@ -16,6 +16,7 @@ from toobit.client import ToobitFuturesClient
 from toobit.market_data import ToobitMarketData
 from toobit.scan import run_scan
 from toobit.sizing import contract_quantity_rules, calculate_cost_aware_position_plan
+from toobit.position_limits import MAX_OPEN_POSITIONS
 from toobit.daily_risk import (
     DEFAULT_DAILY_LOSS_LIMIT, daily_loss_limit_hit, daily_net_pnl,
     new_daily_state, update_daily_snapshot, utc_day_key,
@@ -28,7 +29,6 @@ MAX_MARGIN_FRACTION = Decimal("0.20")
 TARGET_POSITION_MARGIN_USDT = Decimal("2.00")
 MAX_POSITION_MARGIN_USDT = Decimal("2.00")
 MAX_STOP_LOSS_USDT = Decimal("0.64")
-MAX_OPEN_POSITIONS = 2
 FUNDING_PERIODS_RESERVED = 3
 
 
@@ -269,7 +269,10 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     result["max_open_positions"] = MAX_OPEN_POSITIONS
     if open_count >= MAX_OPEN_POSITIONS:
         result["mode"] = "MAX_POSITION_CAP_REACHED"
-        result["reason"] = "Account already has the maximum two open positions; new entries are blocked"
+        result["reason"] = (
+            f"Account already has the maximum {MAX_OPEN_POSITIONS} open positions; "
+            "new entries are blocked"
+        )
         _record_opportunity_outcomes(
             opportunity_report, "rejected_by_position_capacity", confirmed_opportunities,
             reason_code="MAX_OPEN_POSITIONS",
