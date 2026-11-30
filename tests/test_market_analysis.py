@@ -61,9 +61,13 @@ class MarketAnalysisTests(unittest.TestCase):
         closes = ["100"] * 6 + ["106"] + ["106"] * 5
         self.assertEqual(self.analyze(closes), [])
 
-    def test_24h_turnover_must_be_strictly_above_one_million(self):
+    def test_24h_turnover_of_exactly_one_million_qualifies(self):
         closes = ["100"] * 6 + ["112"] + ["112"] * 5
-        self.assertEqual(self.analyze(closes, "1000000"), [])
+        self.assertEqual(len(self.analyze(closes, "1000000")), 1)
+
+    def test_24h_turnover_below_one_million_is_rejected(self):
+        closes = ["100"] * 6 + ["112"] + ["112"] * 5
+        self.assertEqual(self.analyze(closes, "999999.99"), [])
 
     def test_stale_order_book_is_rejected(self):
         rows = self.make_rows()

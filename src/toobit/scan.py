@@ -86,17 +86,6 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         and isinstance(row.get("symbol"), str)
     }
 
-    # Manual one-shot test mode deliberately bypasses market-signal, turnover,
-    # spread, candle, and order-book selection rules. It only enumerates
-    # exchange-listed, currently trading USDT-margined linear contracts.
-    if random_test_mode:
-        return _json_safe({
-            "mode": "RANDOM_TEST_SELECTION",
-            "eligible_contracts": len(contracts),
-            "random_test_entry_candidates": [{"symbol": symbol} for symbol in sorted(contracts)],
-            "entry_orders_sent": 0,
-            "note": "Random test selection only; execution/account/risk and exchange validity safeguards are enforced downstream.",
-        })
     tickers = market.contract_tickers_24h()
     if contracts and not tickers:
         raise ToobitAPIError("24h ticker feed returned no rows; safe mode")
@@ -110,13 +99,27 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
     for symbol, ticker in ticker_by_symbol.items():
         try:
             turnover = _decimal(ticker["qv"], "24h quote volume")
-            if turnover > Decimal("1000000"):
+            if turnover >= Decimal("1000000"):
                 universe.append((symbol, turnover))
             else:
                 exclusions["24h_quote_volume_not_above_1m_usdt"] += 1
         except (ValueError, KeyError, TypeError):
             exclusions["invalid_24h_quote_volume"] += 1
     universe.sort(key=lambda item: item[1], reverse=True)
+
+    # Manual one-shot test mode bypasses momentum, spread, candle and book
+    # selection, but it must still respect the minimum 24h quote turnover.
+    if random_test_mode:
+        return _json_safe({
+            "mode": "RANDOM_TEST_SELECTION",
+            "eligible_contracts": len(universe),
+            "random_test_entry_candidates": [
+                {"symbol": symbol, "volume_24h_usdt": turnover}
+                for symbol, turnover in universe
+            ],
+            "entry_orders_sent": 0,
+            "note": "Random test selection enforces the 1,000,000 USDT minimum 24h turnover; other signal-selection rules are bypassed, while execution/account/risk safeguards remain enforced downstream.",
+        })
 
     candidates: list[dict] = []
     test_entry_candidates: list[dict] = []
@@ -129,10 +132,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
                 symbol, interval="5m", limit=12,
                 start_time_ms=server_time - 12 * 300_000, end_time_ms=server_time,
             )
-            depth_started = time.monotonic()
             book = market.depth(symbol, limit=5)
-            if (time.monotonic() - depth_started) * 1000 > 2_000:
-                raise ValueError("order-book snapshot request took more than 2 seconds")
             if not book["b"] or not book["a"]:
                 raise ValueError("empty order book")
             if int(book["t"]) <= 0:
@@ -156,7 +156,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             # threshold. Contract status, USDT quote, turnover, closed-candle
             # integrity, spread, book, and all execution/account/risk gates remain.
             spread_pct = (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100")
-            if len(candles) >= 7 and turnover > Decimal("1000000") and spread_pct <= Decimal("0.15"):
+            if len(candles) >= 7 and turnover >= Decimal("1000000") and spread_pct <= Decimal("0.15"):
                 move_pct = (candles[-1].close / candles[-7].close - Decimal("1")) * Decimal("100")
                 if move_pct != 0:
                     test_entry_candidates.append({
@@ -316,7 +316,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             "universe_exclusions": dict(exclusions),
             "signal_rejections": dict(rejections),
             "selection_rules": [
-                "24h quote turnover strictly greater than 1,000,000 USDT",
+                "24h quote turnover at least 1,000,000 USDT",
                 "absolute move strictly greater than 6% over the last 30 minutes",
             ],
             "analytics_context": "Best-effort Toobit funding, 5m global long/short ratio, recent taker buy/sell flow, and sampled 5m/15m open-interest changes enrich ranking only; unavailable analytics never block a signal.",
