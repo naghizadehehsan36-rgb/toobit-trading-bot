@@ -290,8 +290,14 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             item["analytics"] = context
             item["priority_score"] = item["score"] * (Decimal("1") + context_score * Decimal("0.05"))
 
+    oi_history_persistence_warning = None
     if oi_state_path and oi_history_updated:
-        save_history(oi_state_path, oi_history)
+        try:
+            save_history(oi_state_path, oi_history)
+        except Exception as exc:
+            # Persistence is ranking context only; never turn an analytics
+            # artifact write failure into a missed otherwise-valid signal.
+            oi_history_persistence_warning = f"{type(exc).__name__}: {str(exc)[:160]}"
 
     rank_key = lambda r: (r.get("priority_score", r["score"]), r["score"])
     all_longs = sorted((r for r in candidates if r["side"] == "LONG"), key=rank_key, reverse=True)
@@ -314,6 +320,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
                 "absolute move strictly greater than 6% over the last 30 minutes",
             ],
             "analytics_context": "Best-effort Toobit funding, 5m global long/short ratio, recent taker buy/sell flow, and sampled 5m/15m open-interest changes enrich ranking only; unavailable analytics never block a signal.",
+            "oi_history_persistence_warning": oi_history_persistence_warning,
         },
         "long_candidates": longs,
         "short_candidates": shorts,
