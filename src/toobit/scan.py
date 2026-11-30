@@ -234,8 +234,8 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             "selection_rules": [
                 "24h quote turnover strictly greater than 1,000,000 USDT",
                 "absolute move strictly greater than 10% over the last 30 minutes",
-                "optional Toobit funding, open-interest, and 5m global long/short context enrich ranking only; unavailable analytics never block a signal",
             ],
+            "analytics_context": "Best-effort Toobit funding, open-interest, and 5m global long/short data enrich ranking only; unavailable analytics never block a signal.",
         },
         "long_candidates": longs,
         "short_candidates": shorts,
