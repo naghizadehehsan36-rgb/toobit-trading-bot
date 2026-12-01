@@ -10,7 +10,7 @@ from toobit.position_state import (
 
 
 class PositionStateTests(unittest.TestCase):
-    def test_peak_only_moves_up_and_stop_steps_follow_64_roi(self):
+    def test_stop_uses_current_roi_and_never_moves_backwards(self):
         state = create_position_state(
             symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
             entry_price="100", opened_at_ms=1700000000000,
@@ -18,9 +18,24 @@ class PositionStateTests(unittest.TestCase):
         state = update_position_peak(state, "128")
         self.assertEqual(state["peak_roi_percent"], "128")
         self.assertEqual(state["stop_roi_percent"], "64")
-        state = update_position_peak(state, "90")
+
+        # A lower current ROI may imply a lower target, but cannot loosen the stop.
+        state = update_position_peak(state, "50")
         self.assertEqual(state["peak_roi_percent"], "128")
         self.assertEqual(state["stop_roi_percent"], "64")
+
+    def test_missed_roi_milestone_is_not_applied_from_historical_peak(self):
+        state = create_position_state(
+            symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
+            entry_price="100", opened_at_ms=1700000000000,
+            initial_peak_roi_percent="200",
+        )
+        state = update_position_peak(state, "50")
+        self.assertEqual(state["peak_roi_percent"], "200")
+        self.assertEqual(state["stop_roi_percent"], "-32")
+        state = update_position_peak(state, "70")
+        self.assertEqual(state["peak_roi_percent"], "200")
+        self.assertEqual(state["stop_roi_percent"], "0")
 
     def test_position_state_survives_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
