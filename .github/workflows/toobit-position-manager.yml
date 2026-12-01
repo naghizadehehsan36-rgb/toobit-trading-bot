@@ -55,6 +55,8 @@ jobs:
           TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
           TOOBIT_POSITION_STATE_PATH: .state/open_position.json
           TOOBIT_DAILY_STATE_PATH: .state/daily_risk.json
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python scripts/manage_position_once.py
 
       - name: Persist unified bot state

@@ -65,7 +65,15 @@ jobs:
           TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
           TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
           TOOBIT_API_SECRET: ${{ secrets.TOOBIT_API_SECRET }}
-        run: python scripts/run_entry_cycle.py
+        run: python scripts/run_entry_cycle.py | tee entry-report.json
+
+      - name: Notify Telegram about confirmed protected entry
+        if: always() && hashFiles('entry-report.json') != ''
+        env:
+          PYTHONPATH: src
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python scripts/send_entry_notification.py
 
       - name: Save Open Interest history
         if: always() && hashFiles('.state/**') != ''
