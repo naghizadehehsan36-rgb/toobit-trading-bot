@@ -44,6 +44,16 @@ def count_open_positions(positions: list[dict[str, Any]]) -> int:
     return sum(1 for row in positions if abs(_d(row.get("position", "0"), "position")) > 0)
 
 
+def final_entry_side(signal_side: str, *, invert: bool = True) -> str:
+    """Return the execution side, optionally reversing the final strategy signal."""
+    normalized = str(signal_side).upper()
+    if normalized not in {"LONG", "SHORT"}:
+        raise ValueError("signal_side must be LONG or SHORT")
+    if not invert:
+        return normalized
+    return "SHORT" if normalized == "LONG" else "LONG"
+
+
 def _record_opportunity_outcomes(
     report: dict[str, Any],
     bucket: str,
@@ -209,8 +219,8 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         return finish()
 
     symbol = str(candidate["symbol"])
-    side = str(candidate["side"]).upper()
-    if side not in {"LONG", "SHORT"}:
+    signal_side = str(candidate["side"]).upper()
+    if signal_side not in {"LONG", "SHORT"}:
         result["mode"] = "INVALID_SIGNAL"
         result["reason"] = "Selected signal has an invalid direction"
         _record_opportunity_outcomes(
@@ -228,6 +238,12 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
             selected_symbol=symbol,
         )
         return finish()
+
+    # Reverse only the final strategy direction. The random one-shot test mode
+    # keeps its independently randomized direction unchanged.
+    side = final_entry_side(signal_side, invert=not one_shot_test_requested)
+    result["signal_side"] = signal_side
+    result["execution_side"] = side
 
     if not one_shot_test_requested:
         signal_time = int(candidate["signal_candle_open_time"])
@@ -341,6 +357,7 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         )
         result["execution"] = {
             "symbol": symbol,
+            "signal_side": signal_side,
             "side": side,
             "quantity_contracts": str(plan.position.quantity_contracts),
             "leverage": plan.position.leverage,
@@ -409,6 +426,8 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
     if entry.get("opened"):
         opportunity_report["opened_opportunities"].append({
             **candidate,
+            "signal_side": signal_side,
+            "side": side,
             "entry_price": entry.get("actualEntryPrice"),
             "quantity": entry.get("actualQuantity"),
             "initial_stop_price": entry.get("initialStopPrice"),
