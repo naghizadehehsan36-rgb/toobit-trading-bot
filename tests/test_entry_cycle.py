@@ -16,7 +16,7 @@ class EntryCycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             final_entry_side("BUY")
 
-    def test_open_position_count_includes_long_and_short_positions(selfself):
+    def test_open_position_count_includes_long_and_short_positions(self):
         self.assertEqual(count_open_positions([
             {"position": "0.01"}, {"position": "-0.02"}, {"position": "0"},
         ]), 2)
