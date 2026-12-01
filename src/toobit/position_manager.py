@@ -95,21 +95,32 @@ def manage_position_once(
         return {
             "position_open": False,
             "open_position_count": 0,
+            "managed_position_count": 0,
             "managed_positions": [],
+            "unmanaged_position_count": 0,
+            "unmanaged_positions": [],
             "daily_net_pnl_usdt": daily_net_pnl(daily),
             "daily_loss_limit_hit": limit_hit,
             "new_entries_allowed": not limit_hit,
         }
 
-    # Validate all identities before performing any exchange-side stop mutation.
-    for row in open_positions:
-        key = position_key(row["symbol"], row["side"])
-        if key not in persisted:
-            raise PositionManagementError(
-                f"Open position {key} has no persisted peak/stop state; keep its exchange stop intact and reconcile manually"
-            )
-
-    active_keys = {position_key(row["symbol"], row["side"]) for row in open_positions}
+    # Only positions tracked by this bot have persisted trailing state. Leave
+    # foreign/bonus positions and their exchange-side stops untouched, but do
+    # not let one such position block management of the bot's own positions.
+    unmanaged_positions = [
+        {
+            "symbol": str(row["symbol"]),
+            "side": str(row["side"]).upper(),
+            "reason": "No persisted bot state; exchange-side stop left untouched",
+        }
+        for row in open_positions
+        if position_key(row["symbol"], row["side"]) not in persisted
+    ]
+    active_keys = {
+        position_key(row["symbol"], row["side"])
+        for row in open_positions
+        if position_key(row["symbol"], row["side"]) in persisted
+    }
     working_states = {key: persisted[key] for key in active_keys}
     managed: list[dict[str, Any]] = []
 
@@ -117,6 +128,8 @@ def manage_position_once(
         symbol = str(position["symbol"])
         side = str(position["side"]).upper()
         key = position_key(symbol, side)
+        if key not in working_states:
+            continue
         state = working_states[key]
         if position.get("marginType") != "ISOLATED":
             raise PositionManagementError(
@@ -243,20 +256,32 @@ def manage_position_once(
         daily = update_daily_snapshot(daily, **refreshed)
         save_daily_state(daily_path, daily)
 
+    # Persist only state for positions this bot can safely manage. This also
+    # prunes stale state for positions that are no longer open.
+    save_position_states(state_path, working_states)
+
     result: dict[str, Any] = {
-        "position_open": any(item["position_open"] for item in managed),
-        "open_position_count": sum(1 for item in managed if item["position_open"]),
+        "position_open": bool(open_positions),
+        "open_position_count": len(open_positions),
+        "managed_position_count": len(managed),
         "managed_positions": managed,
+        "unmanaged_position_count": len(unmanaged_positions),
+        "unmanaged_positions": unmanaged_positions,
         "daily_net_pnl_usdt": daily_net_pnl(daily),
         "daily_loss_limit_hit": limit_hit,
         "new_entries_allowed": not limit_hit,
         "controlled_close_required": False,
     }
-    # Keep the former one-position response fields for existing consumers.
-    if len(managed) == 1:
+    # Keep former one-position response fields for existing consumers when
+    # every exchange position is tracked and there is exactly one to manage.
+    if len(managed) == 1 and not unmanaged_positions:
         result.update(managed[0])
-        result["open_position_count"] = 1 if managed[0]["position_open"] else 0
+        result["position_open"] = bool(open_positions)
+        result["open_position_count"] = len(open_positions)
+        result["managed_position_count"] = 1
         result["managed_positions"] = managed
+        result["unmanaged_position_count"] = 0
+        result["unmanaged_positions"] = []
         result["daily_net_pnl_usdt"] = daily_net_pnl(daily)
         result["daily_loss_limit_hit"] = limit_hit
         result["new_entries_allowed"] = not limit_hit

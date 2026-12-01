@@ -100,18 +100,26 @@ def create_position_state(
 
 
 def update_position_peak(state: dict, current_roi_percent: Any) -> dict:
+    """Track the historical peak, but advance the stop only from this run's ROI.
+
+    A stop milestone missed because ROI faded before a manager run is not
+    retroactively applied. Once advanced, the stop milestone never moves back.
+    """
     current = _d(current_roi_percent, "current_roi_percent")
     peak = _d(state["peak_roi_percent"], "peak_roi_percent")
-    if current <= peak:
-        return dict(state)
     updated = dict(state)
-    updated["peak_roi_percent"] = format(current, "f")
+    if current > peak:
+        updated["peak_roi_percent"] = format(current, "f")
+
     if current < 64:
-        stop_roi = Decimal("-32")
+        target_stop_roi = Decimal("-32")
     else:
         milestones = (current / Decimal("64")).to_integral_value(rounding="ROUND_FLOOR")
-        stop_roi = (milestones - 1) * Decimal("64")
-    updated["stop_roi_percent"] = format(stop_roi, "f")
+        target_stop_roi = (milestones - 1) * Decimal("64")
+
+    existing_stop_roi = _d(state["stop_roi_percent"], "stop_roi_percent")
+    # Never loosen an already improved stop, even if current ROI later falls.
+    updated["stop_roi_percent"] = format(max(existing_stop_roi, target_stop_roi), "f")
     return updated
 
 
