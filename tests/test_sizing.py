@@ -50,7 +50,7 @@ class PositionSizingTests(unittest.TestCase):
             minimum_quantity="1", leverage_tiers=self.tiers,
         )
         self.assertEqual(plan.quantity_contracts, Decimal("1"))
-        self.assertEqual(plan.leverage, 40)
+        self.assertEqual(plan.leverage, 30)
         self.assertLessEqual(plan.planned_stop_loss_usdt, Decimal("10"))
 
     def test_minimum_quantity_is_rounded_up_to_step(self):
@@ -106,7 +106,7 @@ class PositionSizingTests(unittest.TestCase):
             funding_periods_reserved=3,
         )
         self.assertEqual(plan.position.quantity_contracts, Decimal("1"))
-        self.assertEqual(plan.position.leverage, 40)
+        self.assertEqual(plan.position.leverage, 30)
         self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("0.25"))
         self.assertGreater(plan.costs.total_reserved_costs_usdt, 0)
 

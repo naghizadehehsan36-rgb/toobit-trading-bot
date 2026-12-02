@@ -48,7 +48,7 @@ def calculate_position_plan(
     leverage_tiers: Iterable[LeverageTier],
     initial_stop_roi_percent: Decimal | str | int | float = -32,
 ) -> PositionPlan:
-    """Choose an exchange-valid quantity using the highest tier leverage capped at 40x, with a 10x floor."""
+    """Choose an exchange-valid quantity using the highest tier leverage capped at 30x, with a 10x floor."""
     risk = dec(risk_budget_usdt, "risk_budget_usdt")
     available = dec(available_margin_usdt, "available_margin_usdt")
     fraction = dec(max_margin_fraction, "max_margin_fraction")
@@ -130,7 +130,7 @@ def calculate_position_plan(
                 valid_candidates.append((candidate_margin, candidate_quantity))
         if not valid_candidates:
             raise ValueError(
-                "No exchange-valid position fits the target margin budget and the bot's 10x-40x leverage policy"
+                "No exchange-valid position fits the target margin budget and the bot's 10x-30x leverage policy"
             )
         quantity = max(valid_candidates, key=lambda item: item[0])[1]
     notional = quantity * multiplier * entry
