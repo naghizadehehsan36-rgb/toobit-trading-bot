@@ -1,4 +1,4 @@
-"""Mocked end-to-end entry and protective-stop integration tests.
+"""Mocked end-to-end entry and take-profit integration tests.
 
 No network calls or live orders are made. Exchange mutations/read-backs are
 stubbed while sizing, IOC limit planning, and entry-protection orchestration
@@ -59,7 +59,7 @@ class EntryProtectionIntegrationTests(unittest.TestCase):
             funding_periods_reserved=3,
         )
 
-    def test_cost_sized_ioc_plan_and_actual_partial_fill_get_mark_price_stop(self):
+    def test_cost_sized_ioc_plan_and_actual_partial_fill_get_mark_price_take_profit(self):
         plan = self._cost_aware_plan()
         self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("0.25"))
 
@@ -110,7 +110,7 @@ class EntryProtectionIntegrationTests(unittest.TestCase):
              patch.object(self.client, "place_ioc_limit_order", return_value=entry_response) as entry, \
              patch.object(self.client, "get_futures_positions", return_value=[position]), \
              patch.object(self.client, "get_contract", return_value=self.contract), \
-             patch.object(self.client, "set_position_stop_loss", return_value={"verified": True}) as stop, \
+             patch.object(self.client, "set_position_take_profit", return_value={"verified": True}) as tp, \\\n             patch.object(self.client, "cancel_position_stop_losses", return_value={"stop_loss_active": False, "canceled_stop_loss_order_ids": []}) as cleanup, \\\n             patch.object(self.client, "get_mark_price", return_value=Decimal("100")) as mark, \
              patch.object(self.client, "_request", return_value={"serverTime": 1800000000000}):
             result = self.client.place_ioc_entry_and_protect(
                 symbol="BTC-SWAP-USDT",
@@ -136,7 +136,7 @@ class EntryProtectionIntegrationTests(unittest.TestCase):
             self.assertEqual(stop.call_args.kwargs["trigger_by"], "MARK_PRICE")
             self.assertTrue((Path(directory) / "position.json").exists())
 
-    def test_stop_verification_failure_attempts_emergency_close(self):
+    def test_take_profit_verification_failure_attempts_emergency_close(self):
         plan = self._cost_aware_plan()
         position = {
             "symbol": "BTC-SWAP-USDT",
@@ -152,7 +152,7 @@ class EntryProtectionIntegrationTests(unittest.TestCase):
              patch.object(self.client, "place_ioc_limit_order", return_value=entry_response), \
              patch.object(self.client, "get_futures_positions", return_value=[position]), \
              patch.object(self.client, "get_contract", return_value=self.contract), \
-             patch.object(self.client, "set_position_stop_loss", side_effect=RuntimeError("read-back mismatch")), \
+             patch.object(self.client, "set_position_take_profit", side_effect=RuntimeError("read-back mismatch")), \\\n             patch.object(self.client, "get_mark_price", return_value=Decimal("100")), \\\n             patch.object(self.client, "cancel_position_exit_orders", return_value={"exit_orders_active": False}), \
              patch.object(self.client, "flash_close_position", return_value={"closed": True}) as close:
             result = self.client.place_ioc_entry_and_protect(
                 symbol="BTC-SWAP-USDT",
