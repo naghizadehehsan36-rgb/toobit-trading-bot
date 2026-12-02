@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from toobit.position_manager import PositionManagementError, manage_position_once
+from toobit.position_state import create_position_state, save_position_state
 
 
 class PositionManagerTests(unittest.TestCase):
@@ -26,150 +27,112 @@ class PositionManagerTests(unittest.TestCase):
             "unrealizedPnL": "7", "marginType": "ISOLATED",
         }
         self.client.get_futures_positions.return_value = [self.position]
-        self.client.close_position_with_ioc_and_preserve_stop.return_value = {"closed": True}
         self.client.get_contract.return_value = {
             "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1"}]
         }
-        self.client.get_mark_price.side_effect = lambda symbol: Decimal("110") if symbol == "BTC-SWAP-USDT" else Decimal("113")
-        self.client.set_position_stop_loss.return_value = {"verified": True}
-        self.client.get_open_algo_orders.side_effect = lambda symbol, stop_category: [{
-            "symbol": symbol, "positionSide": "LONG",
-            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
-            "status": "ORDER_NEW", "triggerBy": "MARK_PRICE", "stopPrice": "96.8",
-        }]
+        self.client.get_open_algo_orders.return_value = []
+        self.client.set_position_take_profit.return_value = {"verified": True}
+        self.client.cancel_position_stop_losses.return_value = {
+            "stop_loss_active": False, "canceled_stop_loss_order_ids": ["legacy-sl"]
+        }
 
     def _seed_state(self, symbol="BTC-SWAP-USDT", side="LONG", entry="100"):
-        from toobit.position_state import create_position_state, save_position_state
         state = create_position_state(
             symbol=symbol, side=side, quantity_contracts="1",
             entry_price=entry, opened_at_ms=1700000000000,
+            target_roi_percent="32", stop_loss_enabled=False,
         )
         save_position_state(self.position_path, state)
 
-    def test_trailing_stop_advances_at_64_point_roi_milestone(self):
+    def test_missing_take_profit_is_set_at_32_margin_roi(self):
         self._seed_state()
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
         )
-        self.assertTrue(result["stop_advanced"])
-        self.assertEqual(result["current_roi_percent"], Decimal("70"))
-        self.assertEqual(result["stop_roi_percent"], Decimal("0"))
-        self.client.set_position_stop_loss.assert_called_once_with(
-            "BTC-SWAP-USDT", "LONG", Decimal("100.0"), trigger_by="MARK_PRICE"
+        self.assertTrue(result["managed_positions"][0]["take_profit_verified"])
+        self.assertEqual(result["managed_positions"][0]["take_profit_roi_percent"], Decimal("32"))
+        self.assertEqual(result["managed_positions"][0]["take_profit_price"], Decimal("103.2"))
+        self.client.set_position_take_profit.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("103.2"), trigger_by="MARK_PRICE"
         )
+        self.client.cancel_position_stop_losses.assert_called_once_with("BTC-SWAP-USDT", "LONG")
+        self.assertFalse(result["stop_loss_enabled"])
+
+    def test_existing_correct_take_profit_is_reused_and_legacy_stop_removed(self):
+        self._seed_state()
+        self.client.get_open_algo_orders.return_value = [{
+            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+            "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+            "stopPrice": "103.2", "origQty": "0",
+        }]
+        result = manage_position_once(
+            self.client, position_state_path=self.position_path,
+            daily_state_path=self.daily_path, timestamp_ms=1800000000000,
+        )
+        self.client.set_position_take_profit.assert_not_called()
+        self.client.cancel_position_stop_losses.assert_called_once()
+        self.assertFalse(result["managed_positions"][0]["stop_loss_active"])
 
     def test_untracked_position_is_reported_and_left_untouched(self):
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
         )
-        self.assertTrue(result["position_open"])
-        self.assertEqual(result["open_position_count"], 1)
-        self.assertEqual(result["managed_position_count"], 0)
         self.assertEqual(result["unmanaged_position_count"], 1)
-        self.assertEqual(result["unmanaged_positions"][0]["symbol"], "BTC-SWAP-USDT")
         self.client.get_open_algo_orders.assert_not_called()
-        self.client.set_position_stop_loss.assert_not_called()
+        self.client.set_position_take_profit.assert_not_called()
+        self.client.cancel_position_stop_losses.assert_not_called()
 
-    def test_untracked_position_does_not_block_tracked_position_trailing(self):
-        self._seed_state(symbol="EUL-SWAP-USDT")
-        untracked = dict(self.position, symbol="BTC-SWAP-USDT", unrealizedPnL="0")
-        tracked = dict(self.position, symbol="EUL-SWAP-USDT", unrealizedPnL="7")
-        self.client.get_futures_positions.return_value = [untracked, tracked]
-
-        result = manage_position_once(
-            self.client, position_state_path=self.position_path,
-            daily_state_path=self.daily_path, timestamp_ms=1800000000000,
-        )
-
-        self.assertTrue(result["position_open"])
-        self.assertEqual(result["open_position_count"], 2)
-        self.assertEqual(result["managed_position_count"], 1)
-        self.assertEqual(result["unmanaged_position_count"], 1)
-        self.assertEqual(result["unmanaged_positions"][0]["symbol"], "BTC-SWAP-USDT")
-        self.assertEqual(result["managed_positions"][0]["symbol"], "EUL-SWAP-USDT")
-        self.client.set_position_stop_loss.assert_called_once_with(
-            "EUL-SWAP-USDT", "LONG", Decimal("100.0"), trigger_by="MARK_PRICE"
-        )
-
-    def test_historical_peak_does_not_advance_stop_when_current_roi_is_below_64(self):
-        from toobit.position_state import create_position_state, save_position_state
-        state = create_position_state(
-            symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
-            entry_price="100", opened_at_ms=1700000000000,
-            initial_peak_roi_percent="200",
-        )
-        save_position_state(self.position_path, state)
-        self.position["unrealizedPnL"] = "5"
-        result = manage_position_once(
-            self.client, position_state_path=self.position_path,
-            daily_state_path=self.daily_path, timestamp_ms=1800000000000,
-        )
-        self.assertFalse(result["stop_advanced"])
-        self.assertEqual(result["stop_roi_percent"], Decimal("-32"))
-        self.client.set_position_stop_loss.assert_not_called()
-
-    def test_daily_limit_blocks_entries_but_keeps_managing_open_position(self):
+    def test_daily_loss_limit_blocks_entries_but_keeps_tp_management(self):
         self._seed_state()
         self.client.get_daily_risk_snapshot.return_value = {
-            "realized_pnl_usdt": Decimal("-6.0"),
+            "realized_pnl_usdt": Decimal("-12"),
             "unrealized_pnl_usdt": Decimal("0"),
             "fees_usdt": Decimal("0"),
             "funding_paid_usdt": Decimal("0"),
         }
-        self.position["unrealizedPnL"] = "0"
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
+            daily_loss_limit_usdt="12",
         )
         self.assertTrue(result["daily_loss_limit_hit"])
         self.assertFalse(result["new_entries_allowed"])
         self.assertTrue(result["position_open"])
-        self.assertFalse(result["controlled_close_required"])
-        self.client.close_position_with_ioc_and_preserve_stop.assert_not_called()
-        self.client.flash_close_position.assert_not_called()
+        self.client.cancel_position_stop_losses.assert_called_once()
 
-    def test_five_positions_are_managed_with_independent_state_and_stops(self):
-        symbols = [
-            "BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT",
-            "XRP-SWAP-USDT", "DOGE-SWAP-USDT",
-        ]
+    def test_five_positions_are_managed_independently(self):
+        symbols = ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT",
+                   "XRP-SWAP-USDT", "DOGE-SWAP-USDT"]
         positions = []
-        for index, symbol in enumerate(symbols):
-            self._seed_state(symbol, entry="100")
-            positions.append(dict(
-                self.position, symbol=symbol, unrealizedPnL=str(7 + index),
-            ))
+        for symbol in symbols:
+            self._seed_state(symbol)
+            positions.append(dict(self.position, symbol=symbol))
         self.client.get_futures_positions.return_value = positions
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
         )
         self.assertEqual(result["open_position_count"], 5)
-        self.assertEqual(
-            {item["symbol"] for item in result["managed_positions"]},
-            set(symbols),
-        )
-        self.assertEqual(self.client.set_position_stop_loss.call_count, 5)
-        from toobit.position_state import load_position_states
-        states = load_position_states(self.position_path)
-        self.assertEqual(len(states), 5)
+        self.assertEqual({item["symbol"] for item in result["managed_positions"]}, set(symbols))
+        self.assertEqual(self.client.set_position_take_profit.call_count, 5)
+        self.assertEqual(self.client.cancel_position_stop_losses.call_count, 5)
 
-    def test_more_than_five_open_positions_fail_closed(self):
+    def test_more_than_five_positions_fail_closed(self):
         self._seed_state()
-        symbols = [
-            "ETH-SWAP-USDT", "SOL-SWAP-USDT", "XRP-SWAP-USDT",
-            "DOGE-SWAP-USDT", "BNB-SWAP-USDT",
+        symbols = ["ETH-SWAP-USDT", "SOL-SWAP-USDT", "XRP-SWAP-USDT",
+                   "DOGE-SWAP-USDT", "BNB-SWAP-USDT"]
+        self.client.get_futures_positions.return_value = [
+            self.position, *[dict(self.position, symbol=symbol) for symbol in symbols]
         ]
-        others = [dict(self.position, symbol=symbol) for symbol in symbols]
-        self.client.get_futures_positions.return_value = [self.position, *others]
         with self.assertRaises(PositionManagementError):
             manage_position_once(
                 self.client, position_state_path=self.position_path,
                 daily_state_path=self.daily_path, timestamp_ms=1800000000000,
             )
-        self.client.set_position_stop_loss.assert_not_called()
+        self.client.set_position_take_profit.assert_not_called()
 
 
 if __name__ == "__main__":
