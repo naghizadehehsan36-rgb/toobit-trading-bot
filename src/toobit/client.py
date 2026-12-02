@@ -1362,7 +1362,7 @@ class ToobitFuturesClient:
             if not tick.is_finite() or tick <= 0:
                 raise ValueError("invalid price tick")
             raw_target = stop_price_from_entry(actual_entry, leverage, normalized_side, "32")
-            rounding = ROUND_FLOOR if normalized_side == "LONG" else ROUND_CEILING
+            rounding = ROUND_CEILING if normalized_side == "LONG" else ROUND_FLOOR
             target_price = (raw_target / tick).to_integral_value(rounding=rounding) * tick
             if target_price <= 0:
                 raise ValueError("rounded take-profit price is not positive")
