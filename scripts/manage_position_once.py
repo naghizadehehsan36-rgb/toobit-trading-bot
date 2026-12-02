@@ -52,7 +52,7 @@ def main() -> int:
             ))
 
     for position in result.get("managed_positions", []):
-        if position.get("take_profit_verified"):
+        if position.get("take_profit_updated") or position.get("stop_loss_removed"):
             notifications.append(notify_telegram_safely(
                 "🎯 Toobit bot: +32% ROI take-profit verified; no stop-loss is active.\n"
                 f"Symbol: {position['symbol']}\n"
