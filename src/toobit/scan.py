@@ -154,7 +154,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             )
             candidates.extend(found)
 
-            # Explicit one-shot test candidates bypass only the +/-6% momentum
+            # Explicit one-shot test candidates bypass only the +/-4% momentum
             # threshold. Contract status, USDT quote, turnover, closed-candle
             # integrity, spread, book, and all execution/account/risk gates remain.
             spread_pct = (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100")
@@ -329,7 +329,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             "signal_rejections": dict(rejections),
             "selection_rules": [
                 "24h quote turnover at least 1,000,000 USDT",
-                "absolute move strictly greater than 6% over the last 30 minutes",
+                "absolute move strictly greater than 4% over the last 30 minutes",
             ],
             "analytics_context": "Best-effort Toobit funding, 5m global long/short ratio, recent taker buy/sell flow, and sampled 5m/15m open-interest changes enrich ranking only; unavailable analytics never block a signal.",
             "oi_history_persistence_warning": oi_history_persistence_warning,
@@ -344,7 +344,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         "best_signal": ranked_all[0] if ranked_all else None,
         "test_entry_candidates": _json_safe(sorted(test_entry_candidates, key=lambda r: r["score"], reverse=True)[:10]),
         "entry_orders_sent": 0,
-        "note": "Read-only scan. Absolute 30m momentum above 6% and 24h turnover remain the only market-signal qualification rules. Funding, long/short ratio, recent taker flow, and sampled OI changes are best-effort ranking context only; missing analytics never veto a signal. Existing execution safeguards are unchanged.",
+        "note": "Read-only scan. Absolute 30m momentum above 4% and 24h turnover remain the only market-signal qualification rules. Funding, long/short ratio, recent taker flow, and sampled OI changes are best-effort ranking context only; missing analytics never veto a signal. Existing execution safeguards are unchanged.",
     })
 
 
