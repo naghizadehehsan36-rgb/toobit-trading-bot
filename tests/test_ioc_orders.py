@@ -246,40 +246,55 @@ class IocOrderClientTests(unittest.TestCase):
     def test_entry_manager_installs_and_verifies_mark_price_take_profit(self):
         position = {
             "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
-            "avgPrice": "100", "leverage": "10", "positionValue": "100", "margin": "10", "marginType": "ISOLATED",
+            "avgPrice": "100", "leverage": "10", "positionValue": "100",
+            "margin": "10", "marginType": "ISOLATED",
         }
-        with patch.object(self.client, "place_ioc_limit_order", return_value={
-            "executedQuantity": Decimal("1"), "averageFillPrice": Decimal("100"),
-        }), \
-             patch.object(self.client, "get_futures_positions", return_value=[position]), \
-             patch.object(self.client, "get_contract", return_value=self.contract), \
-             patch.object(self.client, "get_mark_price", return_value=Decimal("100")), \\\n             patch.object(self.client, "set_position_take_profit", return_value={"verified": True}) as set_tp, \\\n             patch.object(self.client, "cancel_position_stop_losses", return_value={"stop_loss_active": False, "canceled_stop_loss_order_ids": []}) as cleanup, \
-             patch.object(self.client, "_request", return_value={"serverTime": 1700000000000}), \
-             patch("toobit.client.save_position_state") as save_state:
+        with (
+            patch.object(self.client, "place_ioc_limit_order", return_value={
+                "executedQuantity": Decimal("1"), "averageFillPrice": Decimal("100"),
+            }),
+            patch.object(self.client, "get_futures_positions", return_value=[position]),
+            patch.object(self.client, "get_contract", return_value=self.contract),
+            patch.object(self.client, "get_mark_price", return_value=Decimal("100")),
+            patch.object(self.client, "set_position_take_profit", return_value={"verified": True}) as set_tp,
+            patch.object(self.client, "cancel_position_stop_losses", return_value={
+                "stop_loss_active": False, "canceled_stop_loss_order_ids": []
+            }) as cleanup,
+            patch.object(self.client, "_request", return_value={"serverTime": 1700000000000}),
+            patch("toobit.client.save_position_state") as save_state,
+        ):
             result = self.client.place_ioc_entry_and_protect(
                 symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
                 planned_total_risk_usdt="0.20", allow_live_order=True,
             )
         self.assertTrue(result["protected"])
-        self.assertEqual(result["initialStopPrice"], Decimal("96.8"))
+        self.assertEqual(result["takeProfitPrice"], Decimal("103.2"))
+        self.assertEqual(result["takeProfitROI"], Decimal("32"))
+        self.assertFalse(result["stopLossPlaced"])
         save_state.assert_called_once()
-        set_stop.assert_called_once_with(
-            "BTC-SWAP-USDT", "LONG", Decimal("96.8"), trigger_by="MARK_PRICE"
+        set_tp.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("103.2"), trigger_by="MARK_PRICE"
         )
+        cleanup.assert_called_once_with("BTC-SWAP-USDT", "LONG")
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
     def test_entry_manager_emergency_closes_if_take_profit_verification_fails(self):
         position = {
             "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
-            "avgPrice": "100", "leverage": "10", "positionValue": "100", "margin": "10", "marginType": "ISOLATED",
+            "avgPrice": "100", "leverage": "10", "positionValue": "100",
+            "margin": "10", "marginType": "ISOLATED",
         }
-        with patch.object(self.client, "place_ioc_limit_order", return_value={
-            "executedQuantity": Decimal("1"), "averageFillPrice": Decimal("100"),
-        }), \
-             patch.object(self.client, "get_futures_positions", return_value=[position]), \
-             patch.object(self.client, "get_contract", return_value=self.contract), \
-             patch.object(self.client, "set_position_stop_loss", side_effect=RuntimeError("stop rejected")), \
-             patch.object(self.client, "flash_close_position", return_value={"closed": True}) as close:
+        with (
+            patch.object(self.client, "place_ioc_limit_order", return_value={
+                "executedQuantity": Decimal("1"), "averageFillPrice": Decimal("100"),
+            }),
+            patch.object(self.client, "get_futures_positions", return_value=[position]),
+            patch.object(self.client, "get_contract", return_value=self.contract),
+            patch.object(self.client, "get_mark_price", return_value=Decimal("100")),
+            patch.object(self.client, "set_position_take_profit", side_effect=RuntimeError("TP rejected")),
+            patch.object(self.client, "cancel_position_exit_orders", return_value={"exit_orders_active": False}),
+            patch.object(self.client, "flash_close_position", return_value={"closed": True}) as close,
+        ):
             result = self.client.place_ioc_entry_and_protect(
                 symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
                 planned_total_risk_usdt="0.20", allow_live_order=True,
