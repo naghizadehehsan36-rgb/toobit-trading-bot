@@ -1404,6 +1404,9 @@ class ToobitFuturesClient:
             )
             if take_profit.get("verified") is not True:
                 raise ToobitAPIError("Exchange-side Mark Price take-profit failed read-back verification")
+            stop_cleanup = self.cancel_position_stop_losses(symbol, normalized_side)
+            if stop_cleanup.get("stop_loss_active") is not False:
+                raise ToobitAPIError("Legacy stop-loss cancellation was not verified")
             server_clock = self._request("GET", "/api/v1/time")
             opened_at_ms = int(server_clock["serverTime"])
             position_state = create_position_state(
@@ -1439,6 +1442,7 @@ class ToobitFuturesClient:
             "takeProfitTrigger": "MARK_PRICE",
             "takeProfitVerification": take_profit,
             "stopLossPlaced": False,
+            "stopLossCleanup": stop_cleanup,
             "entry": entry_result,
             "entryReconciliationError": str(entry_error) if entry_error else None,
         }
