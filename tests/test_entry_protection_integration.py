@@ -50,6 +50,7 @@ class EntryTakeProfitIntegrationTests(unittest.TestCase):
                         planned_total_risk_usdt="1",
                         allow_live_order=True,
                     )
+                    self.assertTrue((Path(directory) / "position.json").exists())
         self.assertTrue(result["opened"])
         self.assertTrue(result["protected"])
         self.assertEqual(result["actualQuantity"], actual_qty)
@@ -60,7 +61,6 @@ class EntryTakeProfitIntegrationTests(unittest.TestCase):
         tp.assert_called_once()
         self.assertEqual(tp.call_args.args[:2], ("BTC-SWAP-USDT", "LONG"))
         cleanup.assert_called_once_with("BTC-SWAP-USDT", "LONG")
-        self.assertTrue((Path(directory) / "position.json").exists())
 
     def test_take_profit_verification_failure_attempts_emergency_close(self):
         position = {
