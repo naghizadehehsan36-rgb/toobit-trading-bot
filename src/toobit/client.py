@@ -1304,7 +1304,7 @@ class ToobitFuturesClient:
         }
 
     def set_max_leverage(self, symbol: str) -> dict[str, Any]:
-        """Legacy helper: cap the symbol's highest listed leverage at 40x.
+        """Legacy helper: cap the symbol's highest listed leverage at 30x.
 
         Strategy entries use size-aware configure_leverage_for_plan instead.
         """
@@ -1321,5 +1321,5 @@ class ToobitFuturesClient:
             "symbol": symbol,
             "configuredLeverage": int(result["leverage"]),
             "riskTiers": tiers,
-            "note": "The bot caps leverage at 40x; position-size risk tiers may require a lower value.",
+            "note": "The bot caps leverage at 30x; position-size risk tiers may require a lower value.",
         }
