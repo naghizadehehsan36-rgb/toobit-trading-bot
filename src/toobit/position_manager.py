@@ -164,7 +164,8 @@ def manage_position_once(
                 continue
             if price == target_price and (qty == 0 or qty >= quantity):
                 verified_existing.append(order)
-        if len(verified_existing) != 1:
+        take_profit_updated = len(verified_existing) != 1
+        if take_profit_updated:
             tp_result = client.set_position_take_profit(
                 symbol, side, target_price, trigger_by="MARK_PRICE"
             )
@@ -190,6 +191,7 @@ def manage_position_once(
             "take_profit_roi_percent": target_roi,
             "take_profit_price": target_price,
             "take_profit_verified": True,
+            "take_profit_updated": take_profit_updated,
             "stop_loss_active": False,
             "stop_loss_removed": cleanup.get("canceled_stop_loss_order_ids", []),
             "position_open": True,
