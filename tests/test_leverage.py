@@ -31,9 +31,9 @@ class SelectMaxLeverageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             select_max_leverage("BTC-SWAP-USDT", "95", overlapping)
 
-    def test_policy_caps_high_exchange_leverage_at_40(self):
-        self.assertEqual(select_bot_leverage("BTC-SWAP-USDT", "2500", self.tiers), 40)
-        self.assertEqual(select_bot_leverage("BTC-SWAP-USDT", "10000", self.tiers), 40)
+    def test_policy_caps_high_exchange_leverage_at_30(self):
+        self.assertEqual(select_bot_leverage("BTC-SWAP-USDT", "2500", self.tiers), 30)
+        self.assertEqual(select_bot_leverage("BTC-SWAP-USDT", "10000", self.tiers), 30)
         self.assertEqual(select_bot_leverage("BTC-SWAP-USDT", "25000", self.tiers), 20)
 
     def test_policy_keeps_10_as_minimum_when_exchange_allows_it(self):
