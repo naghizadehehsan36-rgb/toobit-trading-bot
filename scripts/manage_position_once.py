@@ -48,17 +48,19 @@ def main() -> int:
                 "⚫ Toobit bot: position no longer appears open on the exchange.\n"
                 f"Symbol: {state['symbol']}\n"
                 f"Side: {state['side']}\n"
-                "The bot's persisted trailing state has been cleared."
+                "The bot's persisted exit-management state has been cleared."
             ))
 
     for position in result.get("managed_positions", []):
-        if position.get("stop_advanced"):
+        if position.get("take_profit_updated") or position.get("stop_loss_removed"):
             notifications.append(notify_telegram_safely(
-                "🟢 Toobit bot: trailing stop moved.\n"
+                "🎯 Toobit bot: +32% ROI take-profit verified; no stop-loss is active.\n"
                 f"Symbol: {position['symbol']}\n"
                 f"Side: {position['side']}\n"
                 f"Current ROI: {position['current_roi_percent']}%\n"
-                f"New stop ROI level: {position['stop_roi_percent']}%"
+                f"Take-profit ROI: {position['take_profit_roi_percent']}%\n"
+                f"Trigger price: {position['take_profit_price']}\n"
+                f"Removed stop-loss orders: {len(position.get('stop_loss_removed', []))}"
             ))
 
     result["telegram_notifications"] = notifications

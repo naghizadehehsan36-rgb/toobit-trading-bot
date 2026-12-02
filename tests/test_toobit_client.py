@@ -340,5 +340,42 @@ class ToobitFuturesClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.set_leverage("BTC-SWAP-USDT", 0)
 
+    def test_set_position_take_profit_verifies_full_position_mark_price_order(self):
+        self.client.get_futures_positions = Mock(return_value=[{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "2",
+            "marginType": "ISOLATED",
+        }])
+        self.client.get_mark_price = Mock(return_value=Decimal("100"))
+        self.client.get_open_algo_orders = Mock(return_value=[{
+            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+            "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+            "stopPrice": "104", "origQty": "0",
+        }])
+        response = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG",
+            "takeProfit": "104", "tpTriggerBy": "MARK_PRICE", "tpSize": "0",
+        }
+        self.client._request = Mock(return_value=response)
+        result = self.client.set_position_take_profit("BTC-SWAP-USDT", "LONG", "104")
+        self.assertTrue(result["verified"])
+        self.client._request.assert_called_once_with(
+            "POST", "/api/v1/futures/position/trading-stop",
+            {"symbol": "BTC-SWAP-USDT", "side": "LONG",
+             "takeProfit": "104", "tpTriggerBy": "MARK_PRICE", "tpSize": "0"},
+            signed=True,
+        )
+
+    def test_set_position_take_profit_refuses_crossed_target(self):
+        self.client.get_futures_positions = Mock(return_value=[{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
+            "marginType": "ISOLATED",
+        }])
+        self.client.get_mark_price = Mock(return_value=Decimal("105"))
+        self.client._request = Mock()
+        with self.assertRaises(ValueError):
+            self.client.set_position_take_profit("BTC-SWAP-USDT", "LONG", "104")
+        self.client._request.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

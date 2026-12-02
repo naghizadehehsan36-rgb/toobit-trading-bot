@@ -47,6 +47,7 @@ def calculate_position_plan(
     minimum_quantity: Decimal | str | int | float,
     leverage_tiers: Iterable[LeverageTier],
     initial_stop_roi_percent: Decimal | str | int | float = -32,
+    stop_loss_enabled: bool = True,
 ) -> PositionPlan:
     """Choose an exchange-valid quantity using the highest tier leverage capped at 30x, with a 10x floor."""
     risk = dec(risk_budget_usdt, "risk_budget_usdt")
@@ -136,12 +137,12 @@ def calculate_position_plan(
     notional = quantity * multiplier * entry
     leverage = select_bot_leverage(symbol, notional, tiers)
     margin = notional / Decimal(leverage)
-    planned_loss = margin * abs(stop_roi) / Decimal("100")
+    planned_loss = margin * abs(stop_roi) / Decimal("100") if stop_loss_enabled else Decimal("0")
     if margin > available * fraction or planned_loss > risk:
         raise ValueError("Exchange minimum quantity exceeds the approved risk or margin budget")
     if max_position_margin is not None and margin > max_position_margin:
         raise ValueError("Exchange minimum quantity exceeds the per-position margin cap")
-    if max_stop_loss is not None and planned_loss > max_stop_loss:
+    if stop_loss_enabled and max_stop_loss is not None and planned_loss > max_stop_loss:
         raise ValueError("Exchange minimum quantity exceeds the per-trade stop-loss cap")
     return PositionPlan(
         leverage=leverage, quantity_contracts=quantity, notional_usdt=notional,
@@ -204,6 +205,7 @@ def calculate_cost_aware_position_plan(
     funding_rate_per_period: Decimal | str | int | float,
     funding_periods_reserved: int,
     initial_stop_roi_percent: Decimal | str | int | float = -32,
+    stop_loss_enabled: bool = True,
 ) -> CostAwarePositionPlan:
     """Use exchange-minimum quantity and maximum permitted leverage, fail-closed on costs."""
     total_risk = dec(risk_budget_usdt, "risk_budget_usdt")
@@ -222,6 +224,7 @@ def calculate_cost_aware_position_plan(
                 contract_multiplier=contract_multiplier, quantity_step=quantity_step,
                 minimum_quantity=minimum_quantity, leverage_tiers=leverage_tiers,
                 initial_stop_roi_percent=initial_stop_roi_percent,
+                stop_loss_enabled=stop_loss_enabled,
             )
         except ValueError as exc:
             if target is not None and (
@@ -242,6 +245,7 @@ def calculate_cost_aware_position_plan(
                 funding_rate_per_period=funding_rate_per_period,
                 funding_periods_reserved=funding_periods_reserved,
                 initial_stop_roi_percent=initial_stop_roi_percent,
+                stop_loss_enabled=stop_loss_enabled,
             )
         except ValueError as exc:
             if "exceeds total risk budget" in str(exc):

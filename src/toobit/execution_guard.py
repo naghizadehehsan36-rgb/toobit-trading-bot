@@ -141,6 +141,7 @@ def calculate_cost_budget(
     funding_rate_per_period: Decimal | str | int | float,
     funding_periods_reserved: int,
     initial_stop_roi_percent: Decimal | str | int | float = "-32",
+    stop_loss_enabled: bool = True,
 ) -> CostBudget:
     """Reserve both fees, both execution legs, and an explicit funding horizon.
 
@@ -164,7 +165,7 @@ def calculate_cost_budget(
     if stop_roi >= 0 or stop_roi <= -100:
         raise ValueError("initial stop ROI must be between -100 and 0")
 
-    price_move = abs(stop_roi) / D("100") / lev
+    price_move = abs(stop_roi) / D("100") / lev if stop_loss_enabled else D("0")
     exit_notional_worst = notional * (D("1") + price_move)
     entry_fee = notional * fee_in
     exit_fee = exit_notional_worst * fee_out
@@ -174,7 +175,8 @@ def calculate_cost_budget(
     total_costs = entry_fee + exit_fee + entry_slippage + exit_slippage + funding_reserve
     price_loss = notional * price_move
     if price_loss + total_costs > risk:
-        raise ValueError("planned stop loss plus reserved costs exceeds total risk budget")
+        label = "planned stop loss plus reserved costs" if stop_loss_enabled else "reserved trading costs"
+        raise ValueError(f"{label} exceeds total risk budget")
     return CostBudget(
         risk_budget_usdt=risk,
         price_loss_budget_usdt=price_loss,
