@@ -4,10 +4,18 @@ import time
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from scripts.run_entry_cycle import count_open_positions, run_cycle
+from scripts.run_entry_cycle import count_open_positions, final_entry_side, run_cycle
 
 
 class EntryCycleTests(unittest.TestCase):
+    def test_final_strategy_side_is_reversed_and_random_test_can_remain_unchanged(self):
+        self.assertEqual(final_entry_side("LONG"), "SHORT")
+        self.assertEqual(final_entry_side("SHORT"), "LONG")
+        self.assertEqual(final_entry_side("LONG", invert=False), "LONG")
+        self.assertEqual(final_entry_side("SHORT", invert=False), "SHORT")
+        with self.assertRaises(ValueError):
+            final_entry_side("BUY")
+
     def test_open_position_count_includes_long_and_short_positions(self):
         self.assertEqual(count_open_positions([
             {"position": "0.01"}, {"position": "-0.02"}, {"position": "0"},
