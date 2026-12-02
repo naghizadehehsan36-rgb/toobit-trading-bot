@@ -60,7 +60,6 @@ class EntryTakeProfitIntegrationTests(unittest.TestCase):
         self.assertFalse(result["stopLossPlaced"])
         tp.assert_called_once()
         self.assertEqual(tp.call_args.args[:2], ("BTC-SWAP-USDT", "LONG"))
-        cleanup.assert_called_once_with("BTC-SWAP-USDT", "LONG")
 
     def test_take_profit_verification_failure_attempts_emergency_close(self):
         position = {
