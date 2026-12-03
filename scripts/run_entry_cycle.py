@@ -39,6 +39,16 @@ def _d(value: Any, name: str) -> Decimal:
     return result
 
 
+def opposite_signal_side(side: str) -> str:
+    """Return the execution direction opposite to the final market signal."""
+    normalized = side.upper() if isinstance(side, str) else ""
+    if normalized == "LONG":
+        return "SHORT"
+    if normalized == "SHORT":
+        return "LONG"
+    raise ValueError("side must be LONG or SHORT")
+
+
 def count_open_positions(positions: list[dict[str, Any]]) -> int:
     """Count every non-zero long or short position returned by the account API."""
     return sum(1 for row in positions if abs(_d(row.get("position", "0"), "position")) > 0)
@@ -230,7 +240,7 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         return finish()
 
     # Deliberately execute the opposite direction of the final strategy signal.
-    side = "SHORT" if signal_side == "LONG" else "LONG"
+    side = opposite_signal_side(signal_side)
     result["signal_side"] = signal_side
     result["execution_side"] = side
     result["direction_reversed"] = True
