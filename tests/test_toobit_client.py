@@ -366,6 +366,45 @@ class ToobitFuturesClientTests(unittest.TestCase):
             signed=True,
         )
 
+    def test_set_position_exit_orders_sets_and_verifies_full_position_sl_and_tp(self):
+        self.client.get_futures_positions = Mock(return_value=[{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "2",
+            "marginType": "ISOLATED",
+        }])
+        self.client.get_mark_price = Mock(return_value=Decimal("100"))
+        self.client.get_open_algo_orders = Mock(return_value=[
+            {
+                "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+                "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+                "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+                "stopPrice": "96.8", "origQty": "0",
+            },
+            {
+                "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+                "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
+                "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+                "stopPrice": "110", "origQty": "0",
+            },
+        ])
+        response = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG",
+            "stopLoss": "96.8", "slTriggerBy": "MARK_PRICE", "slSize": "0",
+            "takeProfit": "110", "tpTriggerBy": "MARK_PRICE", "tpSize": "0",
+        }
+        self.client._request = Mock(return_value=response)
+        result = self.client.set_position_exit_orders("BTC-SWAP-USDT", "LONG", "96.8", "110")
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["exchangeResponse"], response)
+        self.client._request.assert_called_once_with(
+            "POST", "/api/v1/futures/position/trading-stop",
+            {
+                "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                "stopLoss": "96.8", "slTriggerBy": "MARK_PRICE", "slSize": "0",
+                "takeProfit": "110", "tpTriggerBy": "MARK_PRICE", "tpSize": "0",
+            },
+            signed=True,
+        )
+
     def test_set_position_take_profit_refuses_crossed_target(self):
         self.client.get_futures_positions = Mock(return_value=[{
             "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
