@@ -91,7 +91,6 @@ class PositionManagerTests(unittest.TestCase):
         self.assertEqual(result["unmanaged_position_count"], 1)
         self.client.get_open_algo_orders.assert_not_called()
         self.client.set_position_exit_orders.assert_not_called()
-        self.client.set_position_exit_orders.assert_not_called()
 
     def test_daily_loss_limit_blocks_entries_but_keeps_tp_management(self):
         self._seed_state()
@@ -139,7 +138,7 @@ class PositionManagerTests(unittest.TestCase):
                 self.client, position_state_path=self.position_path,
                 daily_state_path=self.daily_path, timestamp_ms=1800000000000,
             )
-        self.client.set_position_take_profit.assert_not_called()
+        self.client.set_position_exit_orders.assert_not_called()
 
 
 if __name__ == "__main__":
