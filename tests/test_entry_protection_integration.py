@@ -9,7 +9,7 @@ from unittest.mock import patch
 from toobit.client import ToobitFuturesClient
 
 
-class EntryTakeProfitIntegrationTests(unittest.TestCase):
+class EntryExitProtectionIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.client = ToobitFuturesClient(api_key="dummy", api_secret="dummy")
         self.contract = {
@@ -19,7 +19,7 @@ class EntryTakeProfitIntegrationTests(unittest.TestCase):
             "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1"}],
         }
 
-    def test_partial_fill_uses_actual_position_and_sets_32_percent_roi_tp_only(self):
+    def test_partial_fill_uses_actual_position_and_sets_minus32_sl_plus100_tp(self):
         quantity = Decimal("10")
         actual_qty = Decimal("5")
         position = {
@@ -39,11 +39,8 @@ class EntryTakeProfitIntegrationTests(unittest.TestCase):
                      patch.object(self.client, "get_futures_positions", return_value=[position]), \
                      patch.object(self.client, "get_contract", return_value=self.contract), \
                      patch.object(self.client, "get_mark_price", return_value=Decimal("100")), \
-                     patch.object(self.client, "set_position_take_profit", return_value={"verified": True}) as tp, \
-                     patch.object(self.client, "cancel_position_stop_losses", return_value={
-                         "stop_loss_active": False, "canceled_stop_loss_order_ids": []
-                     }) as cleanup, \
-                     patch.object(self.client, "_request", return_value={"serverTime": 1800000000000}):
+                     patch.object(self.client, "set_position_exit_orders", return_value={"verified": True}) as exits, \
+                                          patch.object(self.client, "_request", return_value={"serverTime": 1800000000000}):
                     result = self.client.place_ioc_entry_and_protect(
                         symbol="BTC-SWAP-USDT", side="LONG",
                         quantity_contracts=quantity,
@@ -55,13 +52,15 @@ class EntryTakeProfitIntegrationTests(unittest.TestCase):
         self.assertTrue(result["protected"])
         self.assertEqual(result["actualQuantity"], actual_qty)
         self.assertEqual(result["actualEntryPrice"], Decimal("100.1"))
-        self.assertEqual(result["takeProfitROI"], Decimal("32"))
+        self.assertEqual(result["takeProfitROI"], Decimal("100"))
+        self.assertEqual(result["stopLossROI"], Decimal("-32"))
         self.assertEqual(result["takeProfitTrigger"], "MARK_PRICE")
-        self.assertFalse(result["stopLossPlaced"])
-        tp.assert_called_once()
-        self.assertEqual(tp.call_args.args[:2], ("BTC-SWAP-USDT", "LONG"))
+        self.assertTrue(result["stopLossPlaced"])
+        exits.assert_called_once()
+        self.assertEqual(exits.call_args.args[:2], ("BTC-SWAP-USDT", "LONG"))
+        self.assertEqual(exits.call_args.args[2:], (Decimal("96.8"), Decimal("110.2")) )
 
-    def test_take_profit_verification_failure_attempts_emergency_close(self):
+    def test_exit_pair_verification_failure_attempts_emergency_close(self):
         position = {
             "symbol": "BTC-SWAP-USDT", "side": "SHORT",
             "position": "1", "avgPrice": "100", "positionValue": "1",
@@ -73,7 +72,7 @@ class EntryTakeProfitIntegrationTests(unittest.TestCase):
              patch.object(self.client, "get_futures_positions", return_value=[position]), \
              patch.object(self.client, "get_contract", return_value=self.contract), \
              patch.object(self.client, "get_mark_price", return_value=Decimal("100")), \
-             patch.object(self.client, "set_position_take_profit", side_effect=RuntimeError("read-back mismatch")), \
+             patch.object(self.client, "set_position_exit_orders", side_effect=RuntimeError("read-back mismatch")), \
              patch.object(self.client, "cancel_position_exit_orders", return_value={"exit_orders_active": False}), \
              patch.object(self.client, "flash_close_position", return_value={"closed": True}) as close:
             result = self.client.place_ioc_entry_and_protect(

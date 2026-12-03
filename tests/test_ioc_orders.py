@@ -243,7 +243,7 @@ class IocOrderClientTests(unittest.TestCase):
         submit.assert_not_called()
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
-    def test_entry_manager_installs_and_verifies_mark_price_take_profit(self):
+    def test_entry_manager_installs_and_verifies_both_mark_price_exits(self):
         position = {
             "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
             "avgPrice": "100", "leverage": "10", "positionValue": "100",
@@ -256,10 +256,7 @@ class IocOrderClientTests(unittest.TestCase):
             patch.object(self.client, "get_futures_positions", return_value=[position]),
             patch.object(self.client, "get_contract", return_value=self.contract),
             patch.object(self.client, "get_mark_price", return_value=Decimal("100")),
-            patch.object(self.client, "set_position_take_profit", return_value={"verified": True}) as set_tp,
-            patch.object(self.client, "cancel_position_stop_losses", return_value={
-                "stop_loss_active": False, "canceled_stop_loss_order_ids": []
-            }) as cleanup,
+            patch.object(self.client, "set_position_exit_orders", return_value={"verified": True}) as set_exits,
             patch.object(self.client, "_request", return_value={"serverTime": 1700000000000}),
             patch("toobit.client.save_position_state") as save_state,
         ):
@@ -268,17 +265,19 @@ class IocOrderClientTests(unittest.TestCase):
                 planned_total_risk_usdt="0.20", allow_live_order=True,
             )
         self.assertTrue(result["protected"])
-        self.assertEqual(result["takeProfitPrice"], Decimal("103.2"))
-        self.assertEqual(result["takeProfitROI"], Decimal("32"))
-        self.assertFalse(result["stopLossPlaced"])
+        self.assertEqual(result["stopLossPrice"], Decimal("96.8"))
+        self.assertEqual(result["stopLossROI"], Decimal("-32"))
+        self.assertEqual(result["takeProfitPrice"], Decimal("110.0"))
+        self.assertEqual(result["takeProfitROI"], Decimal("100"))
+        self.assertTrue(result["stopLossPlaced"])
         save_state.assert_called_once()
-        set_tp.assert_called_once_with(
-            "BTC-SWAP-USDT", "LONG", Decimal("103.2"), trigger_by="MARK_PRICE"
+        set_exits.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("96.8"), Decimal("110.0"),
+            trigger_by="MARK_PRICE"
         )
-        cleanup.assert_called_once_with("BTC-SWAP-USDT", "LONG")
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
-    def test_entry_manager_emergency_closes_if_take_profit_verification_fails(self):
+    def test_entry_manager_emergency_closes_if_either_exit_verification_fails(self):
         position = {
             "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
             "avgPrice": "100", "leverage": "10", "positionValue": "100",
@@ -291,7 +290,7 @@ class IocOrderClientTests(unittest.TestCase):
             patch.object(self.client, "get_futures_positions", return_value=[position]),
             patch.object(self.client, "get_contract", return_value=self.contract),
             patch.object(self.client, "get_mark_price", return_value=Decimal("100")),
-            patch.object(self.client, "set_position_take_profit", side_effect=RuntimeError("TP rejected")),
+            patch.object(self.client, "set_position_exit_orders", side_effect=RuntimeError("exit pair rejected")),
             patch.object(self.client, "cancel_position_exit_orders", return_value={"exit_orders_active": False}),
             patch.object(self.client, "flash_close_position", return_value={"closed": True}) as close,
         ):

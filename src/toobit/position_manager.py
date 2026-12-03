@@ -1,4 +1,4 @@
-"""One-cycle manager for up to five isolated positions using fixed +32% ROI take-profit."""
+"""One-cycle manager for up to five isolated positions with fixed -32% SL / +100% TP."""
 from __future__ import annotations
 
 import os
@@ -21,7 +21,8 @@ class PositionManagementError(RuntimeError):
 
 
 MAX_MANAGED_POSITIONS = MAX_OPEN_POSITIONS
-DEFAULT_TAKE_PROFIT_ROI_PERCENT = Decimal("32")
+DEFAULT_STOP_LOSS_ROI_PERCENT = Decimal("-32")
+DEFAULT_TAKE_PROFIT_ROI_PERCENT = Decimal("100")
 
 
 def manage_position_once(
@@ -32,7 +33,7 @@ def manage_position_once(
     timestamp_ms: int | None = None,
     daily_loss_limit_usdt: str | Decimal = "12.00",
 ) -> dict[str, Any]:
-    """Verify TP and remove bot-managed SL orders; never place a stop-loss."""
+    """Reconcile both full-position Mark Price exits for every tracked position."""
     now_ms = int(timestamp_ms if timestamp_ms is not None else time.time() * 1000)
     if now_ms <= 0:
         raise ValueError("timestamp_ms must be positive")
@@ -88,6 +89,8 @@ def manage_position_once(
             "unmanaged_position_count": 0, "unmanaged_positions": [],
             "daily_net_pnl_usdt": daily_net_pnl(daily),
             "daily_loss_limit_hit": limit_hit, "new_entries_allowed": not limit_hit,
+            "stop_loss_roi_percent": DEFAULT_STOP_LOSS_ROI_PERCENT,
+            "take_profit_roi_percent": DEFAULT_TAKE_PROFIT_ROI_PERCENT,
         }
 
     unmanaged = [
@@ -109,7 +112,7 @@ def manage_position_once(
         if key not in working:
             continue
         if position.get("marginType") != "ISOLATED":
-            raise PositionManagementError(f"Open position {key} is not ISOLATED; refusing TP management")
+            raise PositionManagementError(f"Open position {key} is not ISOLATED; refusing exit management")
         try:
             quantity = Decimal(str(position["position"]))
             entry = Decimal(str(position["avgPrice"]))
@@ -124,13 +127,8 @@ def manage_position_once(
             leverage = position_value / margin
             if not leverage.is_finite() or leverage < 1:
                 raise ValueError("invalid effective leverage")
-            target_roi = Decimal(str(working[key].get(
-                "take_profit_roi_percent", DEFAULT_TAKE_PROFIT_ROI_PERCENT
-            )))
-            if not target_roi.is_finite() or target_roi <= 0:
-                raise ValueError("invalid take-profit ROI")
         except (KeyError, ValueError, ArithmeticError) as exc:
-            raise PositionManagementError(f"Invalid TP inputs for {key}: {exc}") from exc
+            raise PositionManagementError(f"Invalid exit inputs for {key}: {exc}") from exc
 
         contract = client.get_contract(symbol)
         price_filters = [row for row in contract.get("filters", [])
@@ -140,60 +138,65 @@ def manage_position_once(
         tick = Decimal(str(price_filters[0].get("tickSize", "0")))
         if not tick.is_finite() or tick <= 0:
             raise PositionManagementError(f"Invalid price tick for {key}")
-        raw_target = stop_price_from_entry(entry, leverage, side, target_roi)
-        rounding = ROUND_CEILING if side == "LONG" else ROUND_FLOOR
-        target_price = (raw_target / tick).to_integral_value(rounding=rounding) * tick
-        if not target_price.is_finite() or target_price <= 0:
-            raise PositionManagementError(f"Invalid TP trigger price for {key}")
 
-        active_tps = [
+        raw_stop = stop_price_from_entry(entry, leverage, side, DEFAULT_STOP_LOSS_ROI_PERCENT)
+        raw_target = stop_price_from_entry(entry, leverage, side, DEFAULT_TAKE_PROFIT_ROI_PERCENT)
+        stop_rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
+        target_rounding = ROUND_CEILING if side == "LONG" else ROUND_FLOOR
+        stop_price = (raw_stop / tick).to_integral_value(rounding=stop_rounding) * tick
+        target_price = (raw_target / tick).to_integral_value(rounding=target_rounding) * tick
+        if not stop_price.is_finite() or not target_price.is_finite() or stop_price <= 0 or target_price <= 0:
+            raise PositionManagementError(f"Invalid exit trigger price for {key}")
+
+        active_orders = [
             order for order in client.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
             if order.get("symbol") == symbol
             and order.get("positionSide") == side
-            and order.get("stopOrderType") == "TAKE_PROFIT"
             and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
             and order.get("status") == "ORDER_NEW"
             and order.get("triggerBy") == "MARK_PRICE"
         ]
-        verified_existing = []
-        for order in active_tps:
+        verified = {"STOP_LOSS": [], "TAKE_PROFIT": []}
+        for order in active_orders:
+            order_type = order.get("stopOrderType")
+            if order_type not in verified:
+                continue
             try:
                 price = Decimal(str(order.get("stopPrice", "0")))
                 qty = Decimal(str(order.get("origQty", "0")))
             except Exception:
                 continue
-            if price == target_price and (qty == 0 or qty >= quantity):
-                verified_existing.append(order)
-        take_profit_updated = len(verified_existing) != 1
-        if take_profit_updated:
-            tp_result = client.set_position_take_profit(
-                symbol, side, target_price, trigger_by="MARK_PRICE"
+            expected = stop_price if order_type == "STOP_LOSS" else target_price
+            if price == expected and (qty == 0 or qty >= quantity):
+                verified[order_type].append(order)
+
+        exits_updated = len(verified["STOP_LOSS"]) != 1 or len(verified["TAKE_PROFIT"]) != 1
+        if exits_updated:
+            exit_result = client.set_position_exit_orders(
+                symbol, side, stop_price, target_price, trigger_by="MARK_PRICE"
             )
-            if tp_result.get("verified") is not True:
-                raise PositionManagementError(f"Exchange TP verification failed for {key}")
-        # Remove legacy bot stop-losses only after the full-position TP is verified.
-        cleanup = client.cancel_position_stop_losses(symbol, side)
-        if cleanup.get("stop_loss_active") is not False:
-            raise PositionManagementError(f"Stop-loss removal was not verified for {key}")
+            if exit_result.get("verified") is not True:
+                raise PositionManagementError(f"Exchange exit verification failed for {key}")
 
         state = dict(working[key])
         state["quantity_contracts"] = format(quantity, "f")
         state["entry_price"] = format(entry, "f")
-        state["take_profit_roi_percent"] = format(target_roi, "f")
-        state["stop_loss_enabled"] = False
-        state["stop_roi_percent"] = "0"
+        state["take_profit_roi_percent"] = format(DEFAULT_TAKE_PROFIT_ROI_PERCENT, "f")
+        state["stop_loss_enabled"] = True
+        state["stop_roi_percent"] = format(DEFAULT_STOP_LOSS_ROI_PERCENT, "f")
         working[key] = state
         save_position_states(state_path, working)
 
         managed.append({
             "symbol": symbol, "side": side,
             "current_roi_percent": unrealized / margin * Decimal("100"),
-            "take_profit_roi_percent": target_roi,
+            "stop_loss_roi_percent": DEFAULT_STOP_LOSS_ROI_PERCENT,
+            "stop_loss_price": stop_price,
+            "stop_loss_active": True,
+            "take_profit_roi_percent": DEFAULT_TAKE_PROFIT_ROI_PERCENT,
             "take_profit_price": target_price,
             "take_profit_verified": True,
-            "take_profit_updated": take_profit_updated,
-            "stop_loss_active": False,
-            "stop_loss_removed": cleanup.get("canceled_stop_loss_order_ids", []),
+            "exits_updated": exits_updated,
             "position_open": True,
         })
 
@@ -208,6 +211,7 @@ def manage_position_once(
         "daily_net_pnl_usdt": daily_net_pnl(daily),
         "daily_loss_limit_hit": limit_hit,
         "new_entries_allowed": not limit_hit,
-        "stop_loss_enabled": False,
+        "stop_loss_enabled": True,
+        "stop_loss_roi_percent": DEFAULT_STOP_LOSS_ROI_PERCENT,
         "take_profit_roi_percent": DEFAULT_TAKE_PROFIT_ROI_PERCENT,
     }

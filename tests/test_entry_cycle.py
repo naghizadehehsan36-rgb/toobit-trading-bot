@@ -4,10 +4,16 @@ import time
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from scripts.run_entry_cycle import count_open_positions, run_cycle
+from scripts.run_entry_cycle import count_open_positions, opposite_signal_side, run_cycle
 
 
 class EntryCycleTests(unittest.TestCase):
+    def test_execution_direction_is_always_opposite_to_final_signal(self):
+        self.assertEqual(opposite_signal_side("LONG"), "SHORT")
+        self.assertEqual(opposite_signal_side("SHORT"), "LONG")
+        with self.assertRaises(ValueError):
+            opposite_signal_side("BUY")
+
     def test_open_position_count_includes_long_and_short_positions(self):
         self.assertEqual(count_open_positions([
             {"position": "0.01"}, {"position": "-0.02"}, {"position": "0"},

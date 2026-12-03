@@ -469,6 +469,94 @@ class ToobitFuturesClient:
             )
         return {"exchangeResponse": result, "verifiedOrder": verified[0], "verified": True}
 
+    def set_position_exit_orders(
+        self, symbol: str, side: str,
+        stop_loss_price: str | int | float,
+        take_profit_price: str | int | float,
+        *, trigger_by: str = "MARK_PRICE",
+    ) -> dict[str, Any]:
+        """Set and verify full-position Mark Price stop-loss and take-profit together."""
+        if not symbol or not symbol.strip():
+            raise ValueError("symbol is required")
+        normalized_side = side.upper() if isinstance(side, str) else ""
+        if normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("side must be LONG or SHORT")
+        if trigger_by.upper() != "MARK_PRICE":
+            raise ValueError("Only MARK_PRICE exit triggers are allowed")
+        stop_price = Decimal(str(stop_loss_price))
+        target_price = Decimal(str(take_profit_price))
+        if (not stop_price.is_finite() or stop_price <= 0
+                or not target_price.is_finite() or target_price <= 0):
+            raise ValueError("exit prices must be finite and positive")
+
+        positions = self.get_futures_positions(symbol=symbol, side=normalized_side)
+        matching = [
+            row for row in positions
+            if row.get("symbol") == symbol and row.get("side") == normalized_side
+            and Decimal(str(row.get("position", "0"))) > 0
+        ]
+        if len(matching) != 1:
+            raise ToobitAPIError(f"Expected exactly one open {normalized_side} position for {symbol}")
+        position = matching[0]
+        if position.get("marginType") != "ISOLATED":
+            raise ToobitAPIError("Protective exits require ISOLATED margin")
+        quantity = Decimal(str(position["position"]))
+        mark = self.get_mark_price(symbol)
+        if normalized_side == "LONG":
+            if not stop_price < mark < target_price:
+                raise ValueError("LONG exits must satisfy stop-loss < Mark Price < take-profit")
+        else:
+            if not target_price < mark < stop_price:
+                raise ValueError("SHORT exits must satisfy take-profit < Mark Price < stop-loss")
+
+        # Toobit supports both fixed TP and SL in one trading-stop request.
+        response = self._request(
+            "POST", "/api/v1/futures/position/trading-stop",
+            {
+                "symbol": symbol, "side": normalized_side,
+                "stopLoss": str(stop_price), "slTriggerBy": "MARK_PRICE", "slSize": "0",
+                "takeProfit": str(target_price), "tpTriggerBy": "MARK_PRICE", "tpSize": "0",
+            },
+            signed=True,
+        )
+        if not isinstance(response, dict) or response.get("symbol") != symbol or response.get("side") != normalized_side:
+            raise ToobitAPIError("Toobit response does not match the requested position")
+        if (Decimal(str(response.get("stopLoss", "0"))) != stop_price
+                or response.get("slTriggerBy") != "MARK_PRICE"
+                or Decimal(str(response.get("takeProfit", "0"))) != target_price
+                or response.get("tpTriggerBy") != "MARK_PRICE"):
+            raise ToobitAPIError("Toobit response does not confirm both requested Mark Price exits")
+
+        orders = self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
+        verified = {"STOP_LOSS": [], "TAKE_PROFIT": []}
+        for order in orders:
+            if (order.get("symbol") != symbol or order.get("positionSide") != normalized_side
+                    or order.get("stopType", "FIXED_STOP") != "FIXED_STOP"
+                    or order.get("status") != "ORDER_NEW" or order.get("triggerBy") != "MARK_PRICE"):
+                continue
+            order_type = order.get("stopOrderType")
+            if order_type not in verified:
+                continue
+            try:
+                price = Decimal(str(order.get("stopPrice", "0")))
+                qty = Decimal(str(order.get("origQty", "0")))
+            except Exception:
+                continue
+            expected = stop_price if order_type == "STOP_LOSS" else target_price
+            if price == expected and (qty == 0 or qty >= quantity):
+                verified[order_type].append(order)
+        if len(verified["STOP_LOSS"]) != 1 or len(verified["TAKE_PROFIT"]) != 1:
+            raise ToobitAPIError(
+                "Trading-stop response received, but exactly one full-position Mark Price "
+                "stop-loss and take-profit could not both be verified"
+            )
+        return {
+            "exchangeResponse": response,
+            "verifiedStopLoss": verified["STOP_LOSS"][0],
+            "verifiedTakeProfit": verified["TAKE_PROFIT"][0],
+            "verified": True,
+        }
+
     def cancel_position_stop_losses(self, symbol: str, side: str) -> dict[str, Any]:
         """Cancel active stop-loss algo orders for a verified bot-managed position."""
         normalized_side = side.upper() if isinstance(side, str) else ""
@@ -1289,10 +1377,10 @@ class ToobitFuturesClient:
         planned_total_risk_usdt: Decimal | str | int | float,
         allow_live_order: bool = False,
     ) -> dict[str, Any]:
-        """IOC entry followed by an exchange-side Mark Price +32% ROI take-profit.
+        """IOC entry followed by verified full-position -32% SL / +100% TP.
 
-        No stop-loss is created. If the exchange TP cannot be verified, the
-        position is emergency-closed and the close is reconciled.
+        Both exits use Toobit's Mark Price trigger. If either cannot be verified,
+        the position is emergency-closed and the close is reconciled.
         """
         if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_order is not True:
             raise ToobitAPIError("Live entry/take-profit gate is closed")
@@ -1361,18 +1449,21 @@ class ToobitFuturesClient:
             tick = Decimal(str(price_filters[0]["tickSize"]))
             if not tick.is_finite() or tick <= 0:
                 raise ValueError("invalid price tick")
-            raw_target = stop_price_from_entry(actual_entry, leverage, normalized_side, "32")
-            rounding = ROUND_CEILING if normalized_side == "LONG" else ROUND_FLOOR
-            target_price = (raw_target / tick).to_integral_value(rounding=rounding) * tick
-            if target_price <= 0:
-                raise ValueError("rounded take-profit price is not positive")
+            raw_stop = stop_price_from_entry(actual_entry, leverage, normalized_side, "-32")
+            raw_target = stop_price_from_entry(actual_entry, leverage, normalized_side, "100")
+            stop_rounding = ROUND_FLOOR if normalized_side == "LONG" else ROUND_CEILING
+            target_rounding = ROUND_CEILING if normalized_side == "LONG" else ROUND_FLOOR
+            stop_price = (raw_stop / tick).to_integral_value(rounding=stop_rounding) * tick
+            target_price = (raw_target / tick).to_integral_value(rounding=target_rounding) * tick
+            if stop_price <= 0 or target_price <= 0:
+                raise ValueError("rounded stop-loss or take-profit price is not positive")
         except (KeyError, StopIteration, ValueError, ArithmeticError) as exc:
             try:
                 close_result = self.flash_close_position(symbol, normalized_side)
                 self.cancel_position_exit_orders(symbol, normalized_side)
             except Exception as close_error:
                 raise ToobitAPIError(
-                    f"CRITICAL: TP price could not be calculated and emergency close/cleanup failed; "
+                    f"CRITICAL: TP/SL prices could not be calculated and emergency close/cleanup failed; "
                     f"manual intervention required. tp_error={exc}; close_error={close_error}"
                 ) from close_error
             return {"opened": True, "protected": False, "emergencyClosed": True,
@@ -1389,7 +1480,7 @@ class ToobitFuturesClient:
                 self.cancel_position_exit_orders(symbol, normalized_side)
             except Exception as close_error:
                 raise ToobitAPIError(
-                    f"CRITICAL: +32% ROI target was already crossed but close/cleanup failed; "
+                    f"CRITICAL: +100% ROI take-profit target was already crossed but close/cleanup failed; "
                     f"manual account reconciliation required: {close_error}"
                 ) from close_error
             return {
@@ -1399,21 +1490,18 @@ class ToobitFuturesClient:
             }
 
         try:
-            take_profit = self.set_position_take_profit(
-                symbol, normalized_side, target_price, trigger_by="MARK_PRICE"
+            exits = self.set_position_exit_orders(
+                symbol, normalized_side, stop_price, target_price, trigger_by="MARK_PRICE"
             )
-            if take_profit.get("verified") is not True:
-                raise ToobitAPIError("Exchange-side Mark Price take-profit failed read-back verification")
-            stop_cleanup = self.cancel_position_stop_losses(symbol, normalized_side)
-            if stop_cleanup.get("stop_loss_active") is not False:
-                raise ToobitAPIError("Legacy stop-loss cancellation was not verified")
+            if exits.get("verified") is not True:
+                raise ToobitAPIError("Exchange-side Mark Price stop-loss and take-profit failed read-back verification")
             server_clock = self._request("GET", "/api/v1/time")
             opened_at_ms = int(server_clock["serverTime"])
             position_state = create_position_state(
                 symbol=symbol, side=normalized_side,
                 quantity_contracts=actual_quantity, entry_price=actual_entry,
-                opened_at_ms=opened_at_ms, target_roi_percent="32",
-                stop_loss_enabled=False,
+                opened_at_ms=opened_at_ms, target_roi_percent="100",
+                stop_loss_enabled=True,
             )
             state_path = os.getenv("TOOBIT_POSITION_STATE_PATH", ".state/open_position.json")
             save_position_state(state_path, position_state)
@@ -1437,12 +1525,14 @@ class ToobitFuturesClient:
             "actualQuantity": actual_quantity,
             "actualEntryPrice": actual_entry,
             "leverage": leverage,
-            "takeProfitROI": Decimal("32"),
+            "stopLossROI": Decimal("-32"),
+            "stopLossPrice": stop_price,
+            "stopLossTrigger": "MARK_PRICE",
+            "takeProfitROI": Decimal("100"),
             "takeProfitPrice": target_price,
             "takeProfitTrigger": "MARK_PRICE",
-            "takeProfitVerification": take_profit,
-            "stopLossPlaced": False,
-            "stopLossCleanup": stop_cleanup,
+            "exitVerification": exits,
+            "stopLossPlaced": True,
             "entry": entry_result,
             "entryReconciliationError": str(entry_error) if entry_error else None,
         }

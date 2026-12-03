@@ -31,49 +31,57 @@ class PositionManagerTests(unittest.TestCase):
             "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.1"}]
         }
         self.client.get_open_algo_orders.return_value = []
-        self.client.set_position_take_profit.return_value = {"verified": True}
-        self.client.cancel_position_stop_losses.return_value = {
-            "stop_loss_active": False, "canceled_stop_loss_order_ids": ["legacy-sl"]
-        }
+        self.client.set_position_exit_orders.return_value = {"verified": True}
 
     def _seed_state(self, symbol="BTC-SWAP-USDT", side="LONG", entry="100"):
         state = create_position_state(
             symbol=symbol, side=side, quantity_contracts="1",
             entry_price=entry, opened_at_ms=1700000000000,
-            target_roi_percent="32", stop_loss_enabled=False,
+            target_roi_percent="100", stop_loss_enabled=True,
         )
         save_position_state(self.position_path, state)
 
-    def test_missing_take_profit_is_set_at_32_margin_roi(self):
+    def test_missing_exit_pair_is_set_at_minus32_sl_and_plus100_tp(self):
         self._seed_state()
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
         )
-        self.assertTrue(result["managed_positions"][0]["take_profit_verified"])
-        self.assertEqual(result["managed_positions"][0]["take_profit_roi_percent"], Decimal("32"))
-        self.assertEqual(result["managed_positions"][0]["take_profit_price"], Decimal("103.2"))
-        self.client.set_position_take_profit.assert_called_once_with(
-            "BTC-SWAP-USDT", "LONG", Decimal("103.2"), trigger_by="MARK_PRICE"
+        managed = result["managed_positions"][0]
+        self.assertTrue(managed["take_profit_verified"])
+        self.assertEqual(managed["take_profit_roi_percent"], Decimal("100"))
+        self.assertEqual(managed["take_profit_price"], Decimal("110.0"))
+        self.assertEqual(managed["stop_loss_roi_percent"], Decimal("-32"))
+        self.assertEqual(managed["stop_loss_price"], Decimal("96.8"))
+        self.assertTrue(managed["stop_loss_active"])
+        self.client.set_position_exit_orders.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("96.8"), Decimal("110.0"),
+            trigger_by="MARK_PRICE"
         )
-        self.client.cancel_position_stop_losses.assert_called_once_with("BTC-SWAP-USDT", "LONG")
-        self.assertFalse(result["stop_loss_enabled"])
+        self.assertTrue(result["stop_loss_enabled"])
 
-    def test_existing_correct_take_profit_is_reused_and_legacy_stop_removed(self):
+    def test_existing_correct_exit_pair_is_reused(self):
         self._seed_state()
-        self.client.get_open_algo_orders.return_value = [{
-            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
-            "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
-            "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
-            "stopPrice": "103.2", "origQty": "0",
-        }]
+        self.client.get_open_algo_orders.return_value = [
+            {
+                "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+                "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+                "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+                "stopPrice": "96.8", "origQty": "0",
+            },
+            {
+                "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+                "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
+                "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+                "stopPrice": "110.0", "origQty": "0",
+            },
+        ]
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
             daily_state_path=self.daily_path, timestamp_ms=1800000000000,
         )
-        self.client.set_position_take_profit.assert_not_called()
-        self.client.cancel_position_stop_losses.assert_called_once()
-        self.assertFalse(result["managed_positions"][0]["stop_loss_active"])
+        self.client.set_position_exit_orders.assert_not_called()
+        self.assertTrue(result["managed_positions"][0]["stop_loss_active"])
 
     def test_untracked_position_is_reported_and_left_untouched(self):
         result = manage_position_once(
@@ -82,8 +90,7 @@ class PositionManagerTests(unittest.TestCase):
         )
         self.assertEqual(result["unmanaged_position_count"], 1)
         self.client.get_open_algo_orders.assert_not_called()
-        self.client.set_position_take_profit.assert_not_called()
-        self.client.cancel_position_stop_losses.assert_not_called()
+        self.client.set_position_exit_orders.assert_not_called()
 
     def test_daily_loss_limit_blocks_entries_but_keeps_tp_management(self):
         self._seed_state()
@@ -101,7 +108,7 @@ class PositionManagerTests(unittest.TestCase):
         self.assertTrue(result["daily_loss_limit_hit"])
         self.assertFalse(result["new_entries_allowed"])
         self.assertTrue(result["position_open"])
-        self.client.cancel_position_stop_losses.assert_called_once()
+        self.client.set_position_exit_orders.assert_called_once()
 
     def test_five_positions_are_managed_independently(self):
         symbols = ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT",
@@ -117,8 +124,7 @@ class PositionManagerTests(unittest.TestCase):
         )
         self.assertEqual(result["open_position_count"], 5)
         self.assertEqual({item["symbol"] for item in result["managed_positions"]}, set(symbols))
-        self.assertEqual(self.client.set_position_take_profit.call_count, 5)
-        self.assertEqual(self.client.cancel_position_stop_losses.call_count, 5)
+        self.assertEqual(self.client.set_position_exit_orders.call_count, 5)
 
     def test_more_than_five_positions_fail_closed(self):
         self._seed_state()
@@ -132,7 +138,7 @@ class PositionManagerTests(unittest.TestCase):
                 self.client, position_state_path=self.position_path,
                 daily_state_path=self.daily_path, timestamp_ms=1800000000000,
             )
-        self.client.set_position_take_profit.assert_not_called()
+        self.client.set_position_exit_orders.assert_not_called()
 
 
 if __name__ == "__main__":
