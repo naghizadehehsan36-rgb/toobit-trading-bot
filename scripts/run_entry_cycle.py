@@ -209,8 +209,8 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         return finish()
 
     symbol = str(candidate["symbol"])
-    side = str(candidate["side"]).upper()
-    if side not in {"LONG", "SHORT"}:
+    signal_side = str(candidate["side"]).upper()
+    if signal_side not in {"LONG", "SHORT"}:
         result["mode"] = "INVALID_SIGNAL"
         result["reason"] = "Selected signal has an invalid direction"
         _record_opportunity_outcomes(
@@ -228,6 +228,12 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
             selected_symbol=symbol,
         )
         return finish()
+
+    # Deliberately execute the opposite direction of the final strategy signal.
+    side = "SHORT" if signal_side == "LONG" else "LONG"
+    result["signal_side"] = signal_side
+    result["execution_side"] = side
+    result["direction_reversed"] = True
 
     if not one_shot_test_requested:
         signal_time = int(candidate["signal_candle_open_time"])
@@ -341,7 +347,10 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         )
         result["execution"] = {
             "symbol": symbol,
+            "signal_side": signal_side,
             "side": side,
+            "stop_loss_roi_percent": "-32",
+            "take_profit_roi_percent": "100",
             "quantity_contracts": str(plan.position.quantity_contracts),
             "leverage": plan.position.leverage,
             "notional_usdt": str(plan.position.notional_usdt),
@@ -411,7 +420,10 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
             **candidate,
             "entry_price": entry.get("actualEntryPrice"),
             "quantity": entry.get("actualQuantity"),
-            "initial_stop_price": entry.get("initialStopPrice"),
+            "stop_loss_price": entry.get("stopLossPrice"),
+            "take_profit_price": entry.get("takeProfitPrice"),
+            "signal_side": signal_side,
+            "execution_side": side,
         })
     else:
         entry_status = entry.get("entry", {}).get("status")
