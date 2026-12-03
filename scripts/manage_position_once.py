@@ -52,15 +52,14 @@ def main() -> int:
             ))
 
     for position in result.get("managed_positions", []):
-        if position.get("take_profit_updated") or position.get("stop_loss_removed"):
+        if position.get("exits_updated"):
             notifications.append(notify_telegram_safely(
-                "🎯 Toobit bot: +32% ROI take-profit verified; no stop-loss is active.\n"
+                "🛡️ Toobit bot: both Mark Price exits verified.\n"
                 f"Symbol: {position['symbol']}\n"
                 f"Side: {position['side']}\n"
                 f"Current ROI: {position['current_roi_percent']}%\n"
-                f"Take-profit ROI: {position['take_profit_roi_percent']}%\n"
-                f"Trigger price: {position['take_profit_price']}\n"
-                f"Removed stop-loss orders: {len(position.get('stop_loss_removed', []))}"
+                f"Stop-loss: {position['stop_loss_roi_percent']}% ROI at {position['stop_loss_price']}\n"
+                f"Take-profit: +{position['take_profit_roi_percent']}% ROI at {position['take_profit_price']}"
             ))
 
     result["telegram_notifications"] = notifications
