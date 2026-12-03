@@ -60,9 +60,9 @@ jobs:
         env:
           PYTHONPATH: src
           TOOBIT_OI_STATE_PATH: .state/open_interest.json
-          TOOBIT_AUTO_ENTRY_ENABLED: ${{ vars.TOOBIT_AUTO_ENTRY_ENABLED }}
+          TOOBIT_AUTO_ENTRY_ENABLED: 'false' # TEMPORARILY DISABLED BY USER
           TOOBIT_ONE_SHOT_TEST_ENTRY: ${{ github.event_name == 'workflow_dispatch' && inputs.one_shot_test_entry == true && 'true' || 'false' }}
-          TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
+          TOOBIT_LIVE_TRADING_ENABLED: 'false' # TEMPORARILY DISABLED BY USER
           TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
           TOOBIT_API_SECRET: ${{ secrets.TOOBIT_API_SECRET }}
         run: python scripts/run_entry_cycle.py | tee entry-report.json
