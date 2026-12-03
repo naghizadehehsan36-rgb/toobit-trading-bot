@@ -20,10 +20,12 @@ def main() -> int:
     message = (
         "🟢 Toobit bot: protected position opened\n"
         f"Symbol: {symbol}\n"
-        f"Side: {side}\n"
+        f"Signal side: {execution.get('signal_side', 'n/a')}\n"
+        f"Executed side: {side}\n"
         f"Entry: {entry.get('actualEntryPrice', 'n/a')}\n"
         f"Quantity: {entry.get('actualQuantity', 'n/a')}\n"
-        f"Initial Mark Price stop: {entry.get('initialStopPrice', 'n/a')}"
+        f"Stop loss: -32% ROI at {entry.get('stopLossPrice', 'n/a')} (MARK_PRICE)\n"
+        f"Take profit: +100% ROI at {entry.get('takeProfitPrice', 'n/a')} (MARK_PRICE)"
     )
     result = notify_telegram_safely(message)
     print(json.dumps({"telegram_notification": result}, sort_keys=True))
