@@ -39,11 +39,8 @@ class EntryExitProtectionIntegrationTests(unittest.TestCase):
                      patch.object(self.client, "get_futures_positions", return_value=[position]), \
                      patch.object(self.client, "get_contract", return_value=self.contract), \
                      patch.object(self.client, "get_mark_price", return_value=Decimal("100")), \
-                     patch.object(self.client, "set_position_take_profit", return_value={"verified": True}) as tp, \
-                     patch.object(self.client, "cancel_position_stop_losses", return_value={
-                         "stop_loss_active": False, "canceled_stop_loss_order_ids": []
-                     }) as cleanup, \
-                     patch.object(self.client, "_request", return_value={"serverTime": 1800000000000}):
+                     patch.object(self.client, "set_position_exit_orders", return_value={"verified": True}) as exits, \
+                                          patch.object(self.client, "_request", return_value={"serverTime": 1800000000000}):
                     result = self.client.place_ioc_entry_and_protect(
                         symbol="BTC-SWAP-USDT", side="LONG",
                         quantity_contracts=quantity,
