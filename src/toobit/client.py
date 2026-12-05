@@ -1482,19 +1482,23 @@ class ToobitFuturesClient:
             actual_stop_loss = abs(actual_entry-stop_price)*actual_quantity*Decimal(str(contract["contractMultiplier"]))
             if not actual_stop_loss.is_finite() or actual_stop_loss <= 0:
                 raise ValueError("actual stop-loss amount is invalid")
-            if allocated_margin < Decimal("1.00") or allocated_margin > Decimal("2.00"):
-                raise ValueError("actual isolated margin is outside the approved 1-2 USDT range")
-            if actual_stop_loss/allocated_margin*Decimal("100") > Decimal("50"):
-                raise ValueError("actual structural stop exceeds the 50% isolated-margin liquidation buffer")
-            if planned_stop_loss_usdt is not None:
-                planned_stop = Decimal(str(planned_stop_loss_usdt))
-                if not planned_stop.is_finite() or planned_stop <= 0 or actual_stop_loss > planned_stop:
-                    raise ValueError("actual fill makes structural stop loss exceed the preflight stop-risk amount")
-            if reserved_costs_usdt is not None:
-                reserved_costs = Decimal(str(reserved_costs_usdt))
-                total_cap = Decimal(str(planned_total_risk_usdt))
-                if not reserved_costs.is_finite() or reserved_costs < 0 or actual_stop_loss+reserved_costs > total_cap:
-                    raise ValueError("actual fill plus reserved costs exceeds the all-in trade risk cap")
+            # Apply the new 1-2 USDT structural-risk policy only to callers that
+            # explicitly supply adaptive exit prices; legacy callers retain their
+            # prior ROI-based behavior.
+            if stop_loss_price is not None:
+                if allocated_margin < Decimal("1.00") or allocated_margin > Decimal("2.00"):
+                    raise ValueError("actual isolated margin is outside the approved 1-2 USDT range")
+                if actual_stop_loss/allocated_margin*Decimal("100") > Decimal("50"):
+                    raise ValueError("actual structural stop exceeds the 50% isolated-margin liquidation buffer")
+                if planned_stop_loss_usdt is not None:
+                    planned_stop = Decimal(str(planned_stop_loss_usdt))
+                    if not planned_stop.is_finite() or planned_stop <= 0 or actual_stop_loss > planned_stop:
+                        raise ValueError("actual fill makes structural stop loss exceed the preflight stop-risk amount")
+                if reserved_costs_usdt is not None:
+                    reserved_costs = Decimal(str(reserved_costs_usdt))
+                    total_cap = Decimal(str(planned_total_risk_usdt))
+                    if not reserved_costs.is_finite() or reserved_costs < 0 or actual_stop_loss+reserved_costs > total_cap:
+                        raise ValueError("actual fill plus reserved costs exceeds the all-in trade risk cap")
                 raise ValueError("rounded adaptive SHORT exits do not bracket actual fill")
         except (KeyError, StopIteration, ValueError, ArithmeticError) as exc:
             try:
