@@ -9,7 +9,8 @@ from decimal import Decimal
 from typing import Any
 
 from .client import ToobitFuturesClient, ToobitAPIError
-from .market_analysis import analyze_symbol, parse_candles
+from .market_analysis import parse_candles
+from .strategy_engine import analyze_strategy
 from .market_data import ToobitMarketData
 from .oi_history import add_sample, load_history, percentage_change, save_history
 
@@ -130,11 +131,19 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
     non_fatal_failure_reasons: Counter[str] = Counter()
     for symbol, turnover in universe:
         try:
-            rows5 = market.klines(
-                symbol, interval="5m", limit=12,
-                start_time_ms=server_time - 12 * 300_000, end_time_ms=server_time,
+            rows15 = market.klines(
+                symbol, interval="15m", limit=60,
+                start_time_ms=server_time - 60 * 900_000, end_time_ms=server_time,
             )
-            book = market.depth(symbol, limit=5)
+            rows5 = market.klines(
+                symbol, interval="5m", limit=60,
+                start_time_ms=server_time - 60 * 300_000, end_time_ms=server_time,
+            )
+            rows1 = market.klines(
+                symbol, interval="1m", limit=40,
+                start_time_ms=server_time - 40 * 60_000, end_time_ms=server_time,
+            )
+            book = market.depth(symbol, limit=100)
             if not book["b"] or not book["a"]:
                 raise ValueError("empty order book")
             if int(book["t"]) <= 0:
@@ -146,11 +155,10 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             if abs(symbol_server_time - book_time_ms) > 2_000:
                 raise ValueError("order-book exchange timestamp is stale")
             candles = parse_candles(rows5, server_time_ms=symbol_server_time)
-            found = analyze_symbol(
-                symbol=symbol, candles=candles, server_time_ms=symbol_server_time,
-                volume_24h_usdt=turnover, best_bid=bid, best_ask=ask,
-                book_time_ms=book_time_ms,
-                diagnostics={"symbol_filter_rejections": rejections},
+            found = analyze_strategy(
+                symbol=symbol, rows15=rows15, rows5=rows5, rows1=rows1,
+                now_ms=symbol_server_time, turnover=turnover,
+                bids=book["b"], asks=book["a"],
             )
             candidates.extend(found)
 
@@ -158,7 +166,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             # threshold. Contract status, USDT quote, turnover, closed-candle
             # integrity, spread, book, and all execution/account/risk gates remain.
             spread_pct = (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100")
-            if len(candles) >= 7 and turnover > Decimal("1000000") and spread_pct <= Decimal("0.15"):
+            if len(candles) >= 7 and turnover >= Decimal("1000000") and spread_pct <= Decimal("0.15"):
                 move_pct = (candles[-1].close / candles[-7].close - Decimal("1")) * Decimal("100")
                 if move_pct != 0:
                     test_entry_candidates.append({
@@ -329,7 +337,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             "signal_rejections": dict(rejections),
             "selection_rules": [
                 "24h quote turnover at least 1,000,000 USDT",
-                "absolute move strictly greater than 4% over the last 30 minutes",
+                "15m channel structure + 5m ADX/ATR regime and breakout validation + 1m entry confirmation",
             ],
             "analytics_context": "Best-effort Toobit funding, 5m global long/short ratio, recent taker buy/sell flow, and sampled 5m/15m open-interest changes enrich ranking only; unavailable analytics never block a signal.",
             "oi_history_persistence_warning": oi_history_persistence_warning,
@@ -344,7 +352,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
         "best_signal": ranked_all[0] if ranked_all else None,
         "test_entry_candidates": _json_safe(sorted(test_entry_candidates, key=lambda r: r["score"], reverse=True)[:10]),
         "entry_orders_sent": 0,
-        "note": "Read-only scan. Absolute 30m momentum above 4% and 24h turnover remain the only market-signal qualification rules. Funding, long/short ratio, recent taker flow, and sampled OI changes are best-effort ranking context only; missing analytics never veto a signal. Existing execution safeguards are unchanged.",
+        "note": "Read-only scan. Adaptive channel strategy v1: 15m structure, 5m ADX/ATR phase and strong-breakout veto, 1m entry confirmation, minimum 3 channel touches, BLSH in ranges, trend-following pullbacks, and minimum gross RR 1.5. 24h quote turnover must exceed 1,000,000 USDT.",
     })
 
 

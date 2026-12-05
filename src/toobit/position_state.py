@@ -97,14 +97,26 @@ def create_position_state(
     *, symbol: str, side: str, quantity_contracts: Any,
     entry_price: Any, opened_at_ms: int, initial_peak_roi_percent: Any = "0",
     target_roi_percent: Any = "32", stop_loss_enabled: bool = True,
+    stop_loss_price: Any | None = None, take_profit_price: Any | None = None,
 ) -> dict:
     normalized_side = side.upper() if isinstance(side, str) else ""
     quantity = _d(quantity_contracts, "quantity_contracts")
     entry = _d(entry_price, "entry_price")
     peak = _d(initial_peak_roi_percent, "initial_peak_roi_percent")
     target = _d(target_roi_percent, "target_roi_percent")
+    stop_px = _d(stop_loss_price, "stop_loss_price") if stop_loss_price is not None else None
+    target_px = _d(take_profit_price, "take_profit_price") if take_profit_price is not None else None
+    if (stop_px is None) != (target_px is None):
+        raise ValueError("adaptive stop and target prices must be supplied together")
+    if stop_px is not None:
+        if stop_px <= 0 or target_px <= 0:
+            raise ValueError("adaptive stop and target prices must be positive")
+        if (normalized_side == "LONG" and not stop_px < entry < target_px) or (
+            normalized_side == "SHORT" and not target_px < entry < stop_px
+        ):
+            raise ValueError("adaptive stop/target do not bracket the entry in the correct direction")
     if target <= 0:
-        raise ValueError("target_roi_percent must be positive")
+        raise ValueError("take_profit_roi_percent must be positive")
     if not symbol or normalized_side not in {"LONG", "SHORT"} or quantity <= 0 or entry <= 0 or int(opened_at_ms) <= 0:
         raise ValueError("invalid open position identity or values")
     return {
@@ -118,7 +130,6 @@ def create_position_state(
         "take_profit_roi_percent": format(target, "f"),
         **({"stop_loss_price": format(stop_px, "f"), "take_profit_price": format(target_px, "f")} if stop_px is not None else {}),
     }
-
 
 def update_position_peak(state: dict, current_roi_percent: Any) -> dict:
     """Track the historical peak, but advance the stop only from this run's ROI.
