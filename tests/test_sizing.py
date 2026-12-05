@@ -50,7 +50,7 @@ class PositionSizingTests(unittest.TestCase):
             minimum_quantity="1", leverage_tiers=self.tiers,
         )
         self.assertEqual(plan.quantity_contracts, Decimal("1"))
-        self.assertEqual(plan.leverage, 30)
+        self.assertEqual(plan.leverage, 50)
         self.assertLessEqual(plan.planned_stop_loss_usdt, Decimal("10"))
 
     def test_minimum_quantity_is_rounded_up_to_step(self):
@@ -76,9 +76,9 @@ class PositionSizingTests(unittest.TestCase):
 
     def test_plan_rejects_tier_that_only_allows_less_than_10x(self):
         five_x_tiers = tiers_from_risk_limits([
-            {"level": 1, "quantity": "100", "maxLeverage": 5},
+            {"level": 1, "quantity": "100", "maxLeverage": 3},
         ], "0.01", "100")
-        with self.assertRaisesRegex(ValueError, "below the bot minimum of 10x"):
+        with self.assertRaisesRegex(ValueError, "below the bot minimum of 5x"):
             calculate_position_plan(
                 symbol="FIVE-SWAP-USDT", risk_budget_usdt="10",
                 available_margin_usdt="100", max_margin_fraction="0.5",

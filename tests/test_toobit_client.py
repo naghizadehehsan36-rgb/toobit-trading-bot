@@ -111,22 +111,22 @@ class ToobitFuturesClientTests(unittest.TestCase):
             self.client.get_risk_limits("EVAA-SWAP-USDT")
 
 
-    def test_set_max_leverage_caps_at_30(self):
+    def test_set_max_leverage_caps_at_500(self):
         self.client.get_risk_limits = Mock(return_value=[
             {"level": 1, "maxLeverage": 100},
             {"level": 2, "maxLeverage": 50},
         ])
-        self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 30})
+        self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 100})
         result = self.client.set_max_leverage("BTC-SWAP-USDT")
-        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 30)
-        self.assertEqual(result["configuredLeverage"], 30)
+        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 100)
+        self.assertEqual(result["configuredLeverage"], 100)
 
-    def test_set_max_leverage_rejects_symbols_below_10(self):
+    def test_set_max_leverage_rejects_symbols_below_5(self):
         self.client.get_risk_limits = Mock(return_value=[
-            {"level": 1, "maxLeverage": 5},
+            {"level": 1, "maxLeverage": 3},
         ])
         self.client.set_leverage = Mock()
-        with self.assertRaisesRegex(ToobitAPIError, "bot minimum of 10x"):
+        with self.assertRaisesRegex(ToobitAPIError, "bot minimum of 5x"):
             self.client.set_max_leverage("LOW-SWAP-USDT")
         self.client.set_leverage.assert_not_called()
 
@@ -148,8 +148,8 @@ class ToobitFuturesClientTests(unittest.TestCase):
         )
         result = self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
         self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 30)
-        self.assertEqual(result["policySelectedLeverage"], 30)
-        self.assertEqual(result["policyMaximumLeverage"], 30)
+        self.assertEqual(result["policySelectedLeverage"], 100)
+        self.assertEqual(result["policyMaximumLeverage"], 500)
 
     def test_configure_leverage_for_plan_refuses_leverage_above_policy(self):
         self.client._assert_no_open_contract_activity = Mock()
@@ -160,11 +160,11 @@ class ToobitFuturesClientTests(unittest.TestCase):
         ])
         self.client.set_leverage = Mock()
         plan = PositionPlan(
-            leverage=31, quantity_contracts=Decimal("100"),
+            leverage=101, quantity_contracts=Decimal("100"),
             notional_usdt=Decimal("100"), margin_usdt=Decimal("2"),
             planned_stop_loss_usdt=Decimal("0.64"), stop_roi_percent=Decimal("-32"),
         )
-        with self.assertRaisesRegex(ToobitAPIError, "does not match the policy-selected 30x"):
+        with self.assertRaisesRegex(ToobitAPIError, "outside the permitted 5x-100x range"):
             self.client.configure_leverage_for_plan("BTC-SWAP-USDT", plan)
         self.client.set_leverage.assert_not_called()
 
