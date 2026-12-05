@@ -1,4 +1,4 @@
-"""One-cycle manager for up to five isolated positions with fixed -32% SL / +100% TP."""
+"""One-cycle manager for up to five isolated positions with persisted structural exits."""
 from __future__ import annotations
 
 import os
@@ -139,12 +139,21 @@ def manage_position_once(
         if not tick.is_finite() or tick <= 0:
             raise PositionManagementError(f"Invalid price tick for {key}")
 
-        raw_stop = stop_price_from_entry(entry, leverage, side, DEFAULT_STOP_LOSS_ROI_PERCENT)
-        raw_target = stop_price_from_entry(entry, leverage, side, DEFAULT_TAKE_PROFIT_ROI_PERCENT)
-        stop_rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
-        target_rounding = ROUND_CEILING if side == "LONG" else ROUND_FLOOR
-        stop_price = (raw_stop / tick).to_integral_value(rounding=stop_rounding) * tick
-        target_price = (raw_target / tick).to_integral_value(rounding=target_rounding) * tick
+        if working[key].get("stop_loss_price") is not None and working[key].get("take_profit_price") is not None:
+            # Keep the absolute structure-based exit levels created at entry.
+            stop_price = Decimal(str(working[key]["stop_loss_price"]))
+            target_price = Decimal(str(working[key]["take_profit_price"]))
+            if side == "LONG" and not stop_price < entry < target_price:
+                raise PositionManagementError(f"Persisted adaptive exits do not bracket {key}")
+            if side == "SHORT" and not target_price < entry < stop_price:
+                raise PositionManagementError(f"Persisted adaptive exits do not bracket {key}")
+        else:
+            raw_stop = stop_price_from_entry(entry, leverage, side, DEFAULT_STOP_LOSS_ROI_PERCENT)
+            raw_target = stop_price_from_entry(entry, leverage, side, DEFAULT_TAKE_PROFIT_ROI_PERCENT)
+            stop_rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
+            target_rounding = ROUND_CEILING if side == "LONG" else ROUND_FLOOR
+            stop_price = (raw_stop / tick).to_integral_value(rounding=stop_rounding) * tick
+            target_price = (raw_target / tick).to_integral_value(rounding=target_rounding) * tick
         if not stop_price.is_finite() or not target_price.is_finite() or stop_price <= 0 or target_price <= 0:
             raise PositionManagementError(f"Invalid exit trigger price for {key}")
 
@@ -181,19 +190,20 @@ def manage_position_once(
         state = dict(working[key])
         state["quantity_contracts"] = format(quantity, "f")
         state["entry_price"] = format(entry, "f")
-        state["take_profit_roi_percent"] = format(DEFAULT_TAKE_PROFIT_ROI_PERCENT, "f")
+        if state.get("stop_loss_price") is None:
+            state["take_profit_roi_percent"] = format(DEFAULT_TAKE_PROFIT_ROI_PERCENT, "f")
+            state["stop_roi_percent"] = format(DEFAULT_STOP_LOSS_ROI_PERCENT, "f")
         state["stop_loss_enabled"] = True
-        state["stop_roi_percent"] = format(DEFAULT_STOP_LOSS_ROI_PERCENT, "f")
         working[key] = state
         save_position_states(state_path, working)
 
         managed.append({
             "symbol": symbol, "side": side,
             "current_roi_percent": unrealized / margin * Decimal("100"),
-            "stop_loss_roi_percent": DEFAULT_STOP_LOSS_ROI_PERCENT,
+            "stop_loss_roi_percent": None if state.get("stop_loss_price") is not None else DEFAULT_STOP_LOSS_ROI_PERCENT,
             "stop_loss_price": stop_price,
             "stop_loss_active": True,
-            "take_profit_roi_percent": DEFAULT_TAKE_PROFIT_ROI_PERCENT,
+            "take_profit_roi_percent": None if state.get("take_profit_price") is not None else DEFAULT_TAKE_PROFIT_ROI_PERCENT,
             "take_profit_price": target_price,
             "take_profit_verified": True,
             "exits_updated": exits_updated,
@@ -212,6 +222,7 @@ def manage_position_once(
         "daily_loss_limit_hit": limit_hit,
         "new_entries_allowed": not limit_hit,
         "stop_loss_enabled": True,
+        "exit_policy": "persisted adaptive structure-based absolute prices for new strategy positions; fixed ROI only for legacy states",
         "stop_loss_roi_percent": DEFAULT_STOP_LOSS_ROI_PERCENT,
         "take_profit_roi_percent": DEFAULT_TAKE_PROFIT_ROI_PERCENT,
     }

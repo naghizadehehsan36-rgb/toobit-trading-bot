@@ -2,7 +2,7 @@ import unittest
 from decimal import Decimal
 
 from toobit.leverage import tiers_from_risk_limits, select_max_leverage
-from toobit.sizing import (calculate_position_plan, calculate_cost_aware_position_plan, contract_quantity_rules)
+from toobit.sizing import (calculate_position_plan, calculate_cost_aware_position_plan, calculate_structure_position_plan, contract_quantity_rules)
 
 
 class PositionSizingTests(unittest.TestCase):
@@ -50,7 +50,7 @@ class PositionSizingTests(unittest.TestCase):
             minimum_quantity="1", leverage_tiers=self.tiers,
         )
         self.assertEqual(plan.quantity_contracts, Decimal("1"))
-        self.assertEqual(plan.leverage, 30)
+        self.assertEqual(plan.leverage, 50)
         self.assertLessEqual(plan.planned_stop_loss_usdt, Decimal("10"))
 
     def test_minimum_quantity_is_rounded_up_to_step(self):
@@ -76,9 +76,9 @@ class PositionSizingTests(unittest.TestCase):
 
     def test_plan_rejects_tier_that_only_allows_less_than_10x(self):
         five_x_tiers = tiers_from_risk_limits([
-            {"level": 1, "quantity": "100", "maxLeverage": 5},
+            {"level": 1, "quantity": "100", "maxLeverage": 3},
         ], "0.01", "100")
-        with self.assertRaisesRegex(ValueError, "below the bot minimum of 10x"):
+        with self.assertRaisesRegex(ValueError, "below the bot minimum of 5x"):
             calculate_position_plan(
                 symbol="FIVE-SWAP-USDT", risk_budget_usdt="10",
                 available_margin_usdt="100", max_margin_fraction="0.5",
@@ -106,7 +106,7 @@ class PositionSizingTests(unittest.TestCase):
             funding_periods_reserved=3,
         )
         self.assertEqual(plan.position.quantity_contracts, Decimal("1"))
-        self.assertEqual(plan.position.leverage, 30)
+        self.assertEqual(plan.position.leverage, 50)
         self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("0.25"))
         self.assertGreater(plan.costs.total_reserved_costs_usdt, 0)
 
@@ -159,6 +159,22 @@ class PositionSizingTests(unittest.TestCase):
                 {"quantity": "100", "maxLeverage": 50},
                 {"quantity": "90", "maxLeverage": 20},
             ], "0.01", "100")
+
+    def test_structure_plan_sizes_from_stop_distance_and_caps_leverage_for_liquidation_buffer(self):
+        plan = calculate_structure_position_plan(
+            symbol="TEST-SWAP-USDT", risk_budget_usdt="2",
+            available_margin_usdt="100", max_margin_fraction="0.5",
+            target_margin_usdt="2", max_position_margin_usdt="2",
+            entry_price="100", stop_price="99",
+            contract_multiplier="0.01", quantity_step="1", minimum_quantity="1",
+            leverage_tiers=self.tiers, entry_fee_rate="0.0005",
+            exit_fee_rate="0.0005", slippage_rate_per_leg="0.003",
+            funding_rate_per_period="0.0001", funding_periods_reserved=3,
+        )
+        self.assertEqual(plan.position.leverage, 50)
+        self.assertLessEqual(plan.position.margin_usdt, Decimal("2"))
+        self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("2"))
+        self.assertEqual(plan.position.stop_roi_percent, Decimal("-50.00"))
 
 
 if __name__ == "__main__":

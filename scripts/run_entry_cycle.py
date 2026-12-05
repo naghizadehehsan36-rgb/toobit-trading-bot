@@ -15,7 +15,7 @@ from typing import Any
 from toobit.client import ToobitFuturesClient
 from toobit.market_data import ToobitMarketData
 from toobit.scan import run_scan
-from toobit.sizing import contract_quantity_rules, calculate_cost_aware_position_plan
+from toobit.sizing import contract_quantity_rules, calculate_structure_position_plan
 from toobit.position_limits import MAX_OPEN_POSITIONS
 from toobit.daily_risk import (
     DEFAULT_DAILY_LOSS_LIMIT, daily_loss_limit_hit, daily_net_pnl,
@@ -23,12 +23,12 @@ from toobit.daily_risk import (
 )
 
 
-# $6.00 all-in per-trade risk ceiling; the independent initial-stop amount remains capped at $0.64.
-RISK_CAP = Decimal("6.00")
+# All-in loss budget is capped at the allocated isolated margin (1-2 USDT).
+RISK_CAP = Decimal("2.00")
 MAX_MARGIN_FRACTION = Decimal("0.20")
 TARGET_POSITION_MARGIN_USDT = Decimal("2.00")
 MAX_POSITION_MARGIN_USDT = Decimal("2.00")
-MAX_STOP_LOSS_USDT = Decimal("0.64")
+MIN_POSITION_MARGIN_USDT = Decimal("1.00")
 FUNDING_PERIODS_RESERVED = 3
 
 
@@ -239,17 +239,17 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         )
         return finish()
 
-    # Deliberately execute the opposite direction of the final strategy signal.
-    side = opposite_signal_side(signal_side)
+    # Execute in the strategy direction; no legacy direction inversion.
+    side = signal_side
     result["signal_side"] = signal_side
     result["execution_side"] = side
-    result["direction_reversed"] = True
+    result["direction_reversed"] = False
 
     if not one_shot_test_requested:
         signal_time = int(candidate["signal_candle_open_time"])
-        if now_ms - signal_time > 600_000:
+        if now_ms - signal_time > 120_000:
             result["mode"] = "SIGNAL_TOO_OLD"
-            result["reason"] = "Selected signal is older than the permitted one-candle freshness window"
+            result["reason"] = "Selected 1m entry confirmation is older than 120 seconds"
             _record_opportunity_outcomes(
                 opportunity_report, "not_traded_opportunities", [candidate],
                 reason_code="SIGNAL_TOO_OLD", reason=result["reason"],
@@ -335,32 +335,39 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         if not period:
             raise RuntimeError("Funding period is missing")
 
-        plan = calculate_cost_aware_position_plan(
-            symbol=symbol,
-            risk_budget_usdt=RISK_CAP,
-            available_margin_usdt=available,
-            max_margin_fraction=MAX_MARGIN_FRACTION,
+        entry_reference = _d(candidate["entry_reference_price"], "strategy entry reference")
+        structural_stop = _d(candidate["stop_loss_price"], "structural stop")
+        structural_target = _d(candidate["take_profit_price"], "structural target")
+        if (side == "LONG" and not structural_stop < entry_reference < structural_target) or (
+            side == "SHORT" and not structural_target < entry_reference < structural_stop
+        ):
+            raise ValueError("Strategy stop/target do not bracket the intended entry")
+        plan = calculate_structure_position_plan(
+            symbol=symbol, risk_budget_usdt=RISK_CAP,
+            available_margin_usdt=available, max_margin_fraction=MAX_MARGIN_FRACTION,
             target_margin_usdt=TARGET_POSITION_MARGIN_USDT,
             max_position_margin_usdt=MAX_POSITION_MARGIN_USDT,
-            max_stop_loss_usdt=MAX_STOP_LOSS_USDT,
-            entry_price=mark,
+            entry_price=entry_reference, stop_price=structural_stop,
             contract_multiplier=contract["contractMultiplier"],
-            quantity_step=step,
-            minimum_quantity=minimum,
-            leverage_tiers=tiers,
-            entry_fee_rate=rates["openTakerFee"],
-            exit_fee_rate=rates["closeTakerFee"],
-            slippage_rate_per_leg="0.003",
-            funding_rate_per_period=rate,
+            quantity_step=step, minimum_quantity=minimum, leverage_tiers=tiers,
+            entry_fee_rate=rates["openTakerFee"], exit_fee_rate=rates["closeTakerFee"],
+            slippage_rate_per_leg="0.003", funding_rate_per_period=rate,
             funding_periods_reserved=FUNDING_PERIODS_RESERVED,
-            initial_stop_roi_percent="-32",
         )
+        if plan.position.margin_usdt < MIN_POSITION_MARGIN_USDT:
+            raise ValueError("Exchange-valid size is below the 1 USDT isolated-margin floor")
+        gross_reward = abs(structural_target-entry_reference) * plan.position.quantity_contracts * _d(contract["contractMultiplier"], "contract multiplier")
+        net_reward = gross_reward - plan.costs.total_reserved_costs_usdt
+        net_risk = plan.position.planned_stop_loss_usdt + plan.costs.total_reserved_costs_usdt
+        if net_reward <= 0 or net_risk <= 0 or net_reward / net_risk < Decimal("1.5"):
+            raise ValueError("Net reward/risk after estimated fees, slippage and funding is below 1.5")
         result["execution"] = {
-            "symbol": symbol,
-            "signal_side": signal_side,
-            "side": side,
-            "stop_loss_roi_percent": "-32",
-            "take_profit_roi_percent": "100",
+            "symbol": symbol, "signal_side": signal_side, "side": side,
+            "entry_reference_price": str(entry_reference),
+            "stop_loss_price": str(structural_stop),
+            "take_profit_price": str(structural_target),
+            "gross_reward_risk": str(candidate.get("gross_reward_risk")),
+            "net_reward_risk": str(net_reward/net_risk),
             "quantity_contracts": str(plan.position.quantity_contracts),
             "leverage": plan.position.leverage,
             "notional_usdt": str(plan.position.notional_usdt),
@@ -368,8 +375,7 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
             "planned_stop_loss_usdt": str(plan.position.planned_stop_loss_usdt),
             "reserved_costs_usdt": str(plan.costs.total_reserved_costs_usdt),
             "total_planned_risk_usdt": str(plan.total_planned_risk_usdt),
-            "funding_period": period,
-            "funding_periods_reserved": FUNDING_PERIODS_RESERVED,
+            "funding_period": period, "funding_periods_reserved": FUNDING_PERIODS_RESERVED,
         }
     except Exception as exc:
         result["mode"] = "ENTRY_PREFLIGHT_BLOCKED"
@@ -407,6 +413,10 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
             side=side,
             quantity_contracts=plan.position.quantity_contracts,
             planned_total_risk_usdt=plan.total_planned_risk_usdt,
+            stop_loss_price=structural_stop,
+            take_profit_price=structural_target,
+            planned_stop_loss_usdt=plan.position.planned_stop_loss_usdt,
+            reserved_costs_usdt=plan.costs.total_reserved_costs_usdt,
             allow_live_order=True,
         )
     except Exception as exc:
