@@ -415,6 +415,8 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
             planned_total_risk_usdt=plan.total_planned_risk_usdt,
             stop_loss_price=structural_stop,
             take_profit_price=structural_target,
+            planned_stop_loss_usdt=plan.position.planned_stop_loss_usdt,
+            reserved_costs_usdt=plan.costs.total_reserved_costs_usdt,
             allow_live_order=True,
         )
     except Exception as exc:
