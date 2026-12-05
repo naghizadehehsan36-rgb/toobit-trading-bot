@@ -99,7 +99,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
     for symbol, ticker in ticker_by_symbol.items():
         try:
             turnover = _decimal(ticker["qv"], "24h quote volume")
-            if turnover >= Decimal("1000000"):
+            if turnover > Decimal("1000000"):
                 universe.append((symbol, turnover))
             else:
                 exclusions["24h_quote_volume_not_above_1m_usdt"] += 1
@@ -158,7 +158,7 @@ def run_scan(client: ToobitFuturesClient | None = None, *, random_test_mode: boo
             # threshold. Contract status, USDT quote, turnover, closed-candle
             # integrity, spread, book, and all execution/account/risk gates remain.
             spread_pct = (ask - bid) / ((ask + bid) / Decimal("2")) * Decimal("100")
-            if len(candles) >= 7 and turnover >= Decimal("1000000") and spread_pct <= Decimal("0.15"):
+            if len(candles) >= 7 and turnover > Decimal("1000000") and spread_pct <= Decimal("0.15"):
                 move_pct = (candles[-1].close / candles[-7].close - Decimal("1")) * Decimal("100")
                 if move_pct != 0:
                     test_entry_candidates.append({

@@ -2,7 +2,7 @@ import unittest
 from decimal import Decimal
 
 from toobit.leverage import tiers_from_risk_limits, select_max_leverage
-from toobit.sizing import (calculate_position_plan, calculate_cost_aware_position_plan, contract_quantity_rules)
+from toobit.sizing import (calculate_position_plan, calculate_cost_aware_position_plan, calculate_structure_position_plan, contract_quantity_rules)
 
 
 class PositionSizingTests(unittest.TestCase):
@@ -159,6 +159,22 @@ class PositionSizingTests(unittest.TestCase):
                 {"quantity": "100", "maxLeverage": 50},
                 {"quantity": "90", "maxLeverage": 20},
             ], "0.01", "100")
+
+    def test_structure_plan_sizes_from_stop_distance_and_caps_leverage_for_liquidation_buffer(self):
+        plan = calculate_structure_position_plan(
+            symbol="TEST-SWAP-USDT", risk_budget_usdt="2",
+            available_margin_usdt="100", max_margin_fraction="0.5",
+            target_margin_usdt="2", max_position_margin_usdt="2",
+            entry_price="100", stop_price="99",
+            contract_multiplier="0.01", quantity_step="1", minimum_quantity="1",
+            leverage_tiers=self.tiers, entry_fee_rate="0.0005",
+            exit_fee_rate="0.0005", slippage_rate_per_leg="0.003",
+            funding_rate_per_period="0.0001", funding_periods_reserved=3,
+        )
+        self.assertEqual(plan.position.leverage, 50)
+        self.assertLessEqual(plan.position.margin_usdt, Decimal("2"))
+        self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("2"))
+        self.assertEqual(plan.position.stop_roi_percent, Decimal("-50.00"))
 
 
 if __name__ == "__main__":

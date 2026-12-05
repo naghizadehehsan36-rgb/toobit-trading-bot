@@ -140,6 +140,26 @@ class PositionManagerTests(unittest.TestCase):
             )
         self.client.set_position_exit_orders.assert_not_called()
 
+    def test_persisted_adaptive_structure_exits_are_not_replaced_by_fixed_roi(self):
+        state = create_position_state(
+            symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
+            entry_price="100", opened_at_ms=1700000000000,
+            target_roi_percent="100", stop_loss_enabled=True,
+            stop_loss_price="98.0", take_profit_price="104.0",
+        )
+        save_position_state(self.position_path, state)
+        result = manage_position_once(
+            self.client, position_state_path=self.position_path,
+            daily_state_path=self.daily_path, timestamp_ms=1800000000000,
+        )
+        managed = result["managed_positions"][0]
+        self.assertEqual(managed["stop_loss_price"], Decimal("98.0"))
+        self.assertEqual(managed["take_profit_price"], Decimal("104.0"))
+        self.client.set_position_exit_orders.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("98.0"), Decimal("104.0"),
+            trigger_by="MARK_PRICE"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

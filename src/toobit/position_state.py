@@ -39,6 +39,12 @@ def _validate_position_state(state: Any) -> dict:
     if int(state.get("opened_at_ms", 0)) <= 0:
         raise ValueError("opened_at_ms must be positive")
     target_roi = _d(state.get("take_profit_roi_percent", "32"), "take_profit_roi_percent")
+    stop_price = _d(state["stop_loss_price"], "stop_loss_price") if state.get("stop_loss_price") is not None else None
+    target_price = _d(state["take_profit_price"], "take_profit_price") if state.get("take_profit_price") is not None else None
+    if (stop_price is None) != (target_price is None):
+        raise ValueError("adaptive stop and target prices must be supplied together")
+    if stop_price is not None and (stop_price <= 0 or target_price <= 0):
+        raise ValueError("adaptive stop and target prices must be positive")
     if target_roi <= 0:
         raise ValueError("take_profit_roi_percent must be positive")
     normalized = dict(state)
@@ -46,6 +52,9 @@ def _validate_position_state(state: Any) -> dict:
     normalized["side"] = state["side"].upper()
     normalized["take_profit_roi_percent"] = format(target_roi, "f")
     normalized["stop_loss_enabled"] = bool(state.get("stop_loss_enabled", True))
+    if stop_price is not None:
+        normalized["stop_loss_price"] = format(stop_price, "f")
+        normalized["take_profit_price"] = format(target_price, "f")
     return normalized
 
 
@@ -107,6 +116,7 @@ def create_position_state(
         "stop_roi_percent": "-32" if stop_loss_enabled else "0",
         "stop_loss_enabled": bool(stop_loss_enabled),
         "take_profit_roi_percent": format(target, "f"),
+        **({"stop_loss_price": format(stop_px, "f"), "take_profit_price": format(target_px, "f")} if stop_px is not None else {}),
     }
 
 

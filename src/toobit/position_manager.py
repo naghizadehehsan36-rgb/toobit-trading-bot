@@ -1,4 +1,4 @@
-"""One-cycle manager for up to five isolated positions with fixed -32% SL / +100% TP."""
+"""One-cycle manager for up to five isolated positions with persisted structural exits."""
 from __future__ import annotations
 
 import os
@@ -190,10 +190,10 @@ def manage_position_once(
         managed.append({
             "symbol": symbol, "side": side,
             "current_roi_percent": unrealized / margin * Decimal("100"),
-            "stop_loss_roi_percent": DEFAULT_STOP_LOSS_ROI_PERCENT,
+            "stop_loss_roi_percent": None if state.get("stop_loss_price") is not None else DEFAULT_STOP_LOSS_ROI_PERCENT,
             "stop_loss_price": stop_price,
             "stop_loss_active": True,
-            "take_profit_roi_percent": DEFAULT_TAKE_PROFIT_ROI_PERCENT,
+            "take_profit_roi_percent": None if state.get("take_profit_price") is not None else DEFAULT_TAKE_PROFIT_ROI_PERCENT,
             "take_profit_price": target_price,
             "take_profit_verified": True,
             "exits_updated": exits_updated,
@@ -212,6 +212,7 @@ def manage_position_once(
         "daily_loss_limit_hit": limit_hit,
         "new_entries_allowed": not limit_hit,
         "stop_loss_enabled": True,
+        "exit_policy": "persisted adaptive structure-based absolute prices for new strategy positions; fixed ROI only for legacy states",
         "stop_loss_roi_percent": DEFAULT_STOP_LOSS_ROI_PERCENT,
         "take_profit_roi_percent": DEFAULT_TAKE_PROFIT_ROI_PERCENT,
     }
