@@ -11,6 +11,8 @@ from .leverage import (
 )
 from .execution_guard import CostBudget, calculate_cost_budget
 
+D = Decimal
+
 
 def dec(value: Decimal | str | int | float, name: str) -> Decimal:
     try:

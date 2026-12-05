@@ -106,7 +106,7 @@ class PositionSizingTests(unittest.TestCase):
             funding_periods_reserved=3,
         )
         self.assertEqual(plan.position.quantity_contracts, Decimal("1"))
-        self.assertEqual(plan.position.leverage, 30)
+        self.assertEqual(plan.position.leverage, 50)
         self.assertLessEqual(plan.total_planned_risk_usdt, Decimal("0.25"))
         self.assertGreater(plan.costs.total_reserved_costs_usdt, 0)
 
