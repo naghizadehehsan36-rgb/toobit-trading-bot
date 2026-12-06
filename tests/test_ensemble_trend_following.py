@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from toobit.ensemble_trend_following import _signal, _target_weights
+from toobit.ensemble_trend_following import _signal, _target_weights, _close
 from toobit.ensemble_state import empty_state, load_state, save_state
 from toobit.supertrend_bollinger import DailyBar
 
@@ -51,6 +51,16 @@ class EnsembleStrategyTests(unittest.TestCase):
             save_state(path,state)
             loaded=load_state(path)
             self.assertEqual(set(loaded["positions"]),set(state["positions"]))
+
+    def test_signal_exit_uses_ioc_without_creating_or_moving_a_stop(self):
+        from unittest.mock import Mock
+        client=Mock()
+        client.close_position_with_ioc_and_preserve_stop.return_value={"closed":True}
+        result=_close(client,"BTC-SWAP-USDT","SHORT")
+        self.assertTrue(result["closed"])
+        kwargs=client.close_position_with_ioc_and_preserve_stop.call_args.kwargs
+        self.assertFalse(kwargs["require_stop"])
+        self.assertEqual(kwargs["max_slippage"],Decimal("0.00045"))
 
     def test_state_rejects_mismatched_owner_key(self):
         with tempfile.TemporaryDirectory() as tmp:
