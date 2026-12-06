@@ -152,9 +152,8 @@ def manage_position_once(
             order for order in client.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
             if order.get("symbol") == symbol
             and order.get("positionSide") == side
-            and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
             and order.get("status") == "ORDER_NEW"
-            and order.get("triggerBy") == "MARK_PRICE"
+            and order.get("stopOrderType") in {"STOP_LOSS", "TAKE_PROFIT"}
         ]
 
         # A stop is immutable after its first successful placement. Never
@@ -170,6 +169,11 @@ def manage_position_once(
                 continue
             if qty == 0 or qty >= quantity:
                 stop_orders.append(order)
+            else:
+                raise PositionManagementError(
+                    f"Existing stop-loss does not cover the full open quantity for {key}; "
+                    "refusing to submit another stop"
+                )
         if len(stop_orders) > 1:
             raise PositionManagementError(
                 f"Multiple active full-position stop-loss orders exist for {key}; "
@@ -177,6 +181,12 @@ def manage_position_once(
             )
         if stop_orders:
             stop_order = stop_orders[0]
+            if (stop_order.get("stopType", "FIXED_STOP") != "FIXED_STOP"
+                    or stop_order.get("triggerBy") != "MARK_PRICE"):
+                raise PositionManagementError(
+                    f"Existing stop-loss is not a fixed MARK_PRICE order for {key}; "
+                    "refusing to replace or duplicate it"
+                )
             stop_price = Decimal(str(stop_order.get("stopPrice", "0")))
             if not stop_price.is_finite() or stop_price <= 0:
                 raise PositionManagementError(f"Existing stop-loss price is invalid for {key}")
@@ -205,7 +215,14 @@ def manage_position_once(
                 qty = Decimal(str(order.get("origQty", "0")))
             except Exception:
                 continue
-            if price == target_price and (qty == 0 or qty >= quantity):
+            if qty != 0 and qty < quantity:
+                raise PositionManagementError(
+                    f"Existing take-profit does not cover the full open quantity for {key}; "
+                    "refusing to submit another target"
+                )
+            if (price == target_price and (qty == 0 or qty >= quantity)
+                    and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                    and order.get("triggerBy") == "MARK_PRICE"):
                 target_orders.append(order)
         if len(target_orders) > 1:
             raise PositionManagementError(
