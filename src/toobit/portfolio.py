@@ -431,10 +431,10 @@ def _run_supertrend_bollinger_cycle(
                 result["external_positions"].append({
                     "symbol": row["symbol"], "side": row["side"],
                     "notional_usdt": _position_notional(api, row),
-                    "reason": "Untracked position is included in gross exposure but will not be modified",
+                    "reason": "Untracked/manual position is excluded from bot-owned gross allocation and will not be modified",
                 })
 
-        # Hard account-wide 1x ceiling takes precedence over the per-asset
+        # Hard bot-owned 1x ceiling takes precedence over the per-asset
         # rebalance buffer. If market movement has pushed gross exposure above
         # equity, reduce bot-managed positions first; unmanaged positions are
         # counted but never modified.
@@ -452,7 +452,7 @@ def _run_supertrend_bollinger_cycle(
                     **closed, "exit_reason": "hard account-wide gross exposure exceeded 1x equity",
                 })
                 positions = _open_positions(api)
-                gross = _gross_exposure(api, positions)
+                gross = _bot_gross_exposure(api, positions, supertrend_state=state)
 
         target_weight = min(MAX_ASSET_WEIGHT, D("1") / D(len(active_symbols))) if active_symbols else D("0")
         result["target_weight_per_active_symbol"] = target_weight
@@ -482,7 +482,7 @@ def _run_supertrend_bollinger_cycle(
                 current = None
 
             equity, available = _account_metrics(api, positions)
-            gross = _gross_exposure(api, positions)
+            gross = _bot_gross_exposure(api, positions, supertrend_state=state)
             target_notional = equity * target_weight
             if current is not None:
                 current_leverage = _d(current.get("leverage", "0"), "position leverage")
@@ -495,7 +495,7 @@ def _run_supertrend_bollinger_cycle(
                     current = None
                     positions = _open_positions(api)
                     equity, available = _account_metrics(api, positions)
-                    gross = _gross_exposure(api, positions)
+                    gross = _bot_gross_exposure(api, positions, supertrend_state=state)
             if current is not None:
                 current_notional = _position_notional(api, current)
                 current_weight = current_notional / equity
@@ -506,7 +506,7 @@ def _run_supertrend_bollinger_cycle(
                     _close_strategy_position(api, state, symbol)
                     positions = _open_positions(api)
                     equity, available = _account_metrics(api, positions)
-                    gross = _gross_exposure(api, positions)
+                    gross = _bot_gross_exposure(api, positions, supertrend_state=state)
                     reduced_target = min(MAX_ASSET_WEIGHT, target_weight * (D("1") - REBALANCE_BUFFER)) * equity
                     desired = min(reduced_target, max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
                                    available * D("0.95"))
@@ -550,7 +550,7 @@ def _run_supertrend_bollinger_cycle(
             )
             if notional <= 0:
                 result["not_traded_opportunities"].append({
-                    "symbol": symbol, "reason": "No remaining account-wide 1x gross exposure or available margin",
+                    "symbol": symbol, "reason": "No remaining bot-owned 1x allocation or available account margin",
                 })
                 continue
             try:
@@ -579,7 +579,9 @@ def _run_supertrend_bollinger_cycle(
     result["last_processed_session_ms"] = session_end
     result["open_position_count"] = len(_open_positions(api))
     result["strategy_managed_position_count"] = len(state["positions"])
-    result["gross_exposure_after_usdt"] = _gross_exposure(api, _open_positions(api))
+    final_positions = _open_positions(api)
+    result["gross_exposure_after_usdt"] = _bot_gross_exposure(api, final_positions, supertrend_state=state)
+    result["account_total_gross_exposure_after_usdt"] = _gross_exposure(api, final_positions)
     result["gross_exposure_after_multiple"] = (
         result["gross_exposure_after_usdt"] / result.get("account_equity_usdt", D("1"))
         if result.get("account_equity_usdt") else None
