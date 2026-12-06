@@ -31,6 +31,10 @@ class MarketDataTests(unittest.TestCase):
     def test_klines_validate_interval_and_limit(self):
         self.client._request.return_value = []
         self.assertEqual(self.market.klines("BTC-SWAP-USDT", start_time_ms=1000, end_time_ms=2000), [])
+        self.assertEqual(
+            self.market.klines("BTC-SWAP-USDT", interval="12h", limit=1000,
+                               start_time_ms=1000, end_time_ms=2000), []
+        )
         with self.assertRaises(ValueError):
             self.market.klines("BTC-SWAP-USDT", interval="2m")
         with self.assertRaises(ValueError):
