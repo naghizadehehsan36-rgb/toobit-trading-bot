@@ -44,6 +44,11 @@ def main() -> int:
             f"Symbol: {position['symbol']} | {position.get('side', 'LONG')}\n"
             f"Reason: {position.get('exit_reason', 'strategy exit signal')}."
         ))
+    for error in result.get("strategy_errors", []):
+        notifications.append(notify_telegram_safely(
+            "🔴 Toobit bot: one strategy failed during the dual-strategy manager cycle.\n"
+            f"Error: {str(error)[:220]}"
+        ))
     result["telegram_notifications"] = notifications
     print(json.dumps(result, default=encode, sort_keys=True))
     if result.get("fatal_error"):
