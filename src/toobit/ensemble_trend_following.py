@@ -62,6 +62,9 @@ def _signal(bars: list[Any]) -> tuple[int, Decimal | None, int]:
 def run_scan(client: Any) -> dict[str, Any]:
     market=ToobitMarketData(client)
     server=market.server_time()
+    clock_offset=abs(int(time.time()*1000)-server)
+    if clock_offset>1_000:
+        raise RuntimeError(f"Local clock differs from Toobit by {clock_offset} ms; safe mode")
     exchange=client.get_exchange_info()
     contracts={}
     for row in exchange.get("contracts",[]):
