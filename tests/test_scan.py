@@ -46,7 +46,7 @@ class SupertrendBollingerScanTests(unittest.TestCase):
         self.assertEqual(report["active_long_count"], 1)
         self.assertEqual([x["symbol"] for x in report["all_signal_candidates"]], ["BTC-SWAP-USDT"])
         self.assertEqual(report["best_signal"]["symbol"], "BTC-SWAP-USDT")
-        self.assertIn("BAD", report["missing_contracts"])
+        self.assertIn("ETH", report["missing_contracts"])
         self.assertEqual(self.market.klines.call_count, 2)
         for call in self.market.klines.call_args_list:
             self.assertEqual(call.kwargs["interval"], "12h")
