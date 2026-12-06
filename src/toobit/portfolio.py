@@ -282,7 +282,7 @@ def _daily_loss_locked(client: Any, now_ms: int) -> tuple[bool, Decimal]:
     return daily_loss_limit_hit(daily, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT), pnl
 
 
-def run_portfolio_cycle(
+def _run_supertrend_bollinger_cycle(
     client: ToobitFuturesClient | None = None,
     *,
     allow_entries: bool = True,
@@ -565,4 +565,25 @@ def run_portfolio_cycle(
     result["mode"] = result.get("mode") or "STRATEGY_PORTFOLIO_RECONCILED"
     if result["mode"] == "STRATEGY_SCAN_COMPLETE":
         result["mode"] = "STRATEGY_PORTFOLIO_RECONCILED"
+    return result
+
+
+# Strategy execution is dispatched through the registry. New strategies register
+# an executor with the same keyword-only contract instead of modifying this
+# portfolio engine or the workflow entry points.
+def run_portfolio_cycle(
+    client: ToobitFuturesClient | None = None,
+    *,
+    allow_entries: bool = True,
+    allow_exits: bool = True,
+    strategy_id: str | None = None,
+) -> dict[str, Any]:
+    from .strategies import load_builtin_strategies
+    from .strategies.registry import get_strategy_executor
+
+    load_builtin_strategies()
+    selected = (strategy_id or os.getenv("TOOBIT_STRATEGY_ID", "supertrend_bollinger")).strip()
+    executor = get_strategy_executor(selected)
+    result = executor(client, allow_entries=allow_entries, allow_exits=allow_exits)
+    result.setdefault("strategy_id", selected)
     return result
