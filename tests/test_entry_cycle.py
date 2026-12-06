@@ -1,152 +1,103 @@
+import json
 import os
+import tempfile
 import unittest
-import time
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-from scripts.run_entry_cycle import count_open_positions, opposite_signal_side, run_cycle
+from toobit.portfolio import (
+    _account_metrics, _gross_exposure, _quantity_for_notional,
+    run_portfolio_cycle,
+)
 
 
-class EntryCycleTests(unittest.TestCase):
-    def test_execution_direction_is_always_opposite_to_final_signal(self):
-        self.assertEqual(opposite_signal_side("LONG"), "SHORT")
-        self.assertEqual(opposite_signal_side("SHORT"), "LONG")
-        with self.assertRaises(ValueError):
-            opposite_signal_side("BUY")
-
-    def test_open_position_count_includes_long_and_short_positions(self):
-        self.assertEqual(count_open_positions([
-            {"position": "0.01"}, {"position": "-0.02"}, {"position": "0"},
-        ]), 2)
-        # Position count is informational only; seven existing positions are
-        # counted accurately and are not subject to a hard-coded cap.
-        self.assertEqual(count_open_positions([
-            {"position": "0.01"}, {"position": "-0.02"}, {"position": "0.03"},
-            {"position": "-0.04"}, {"position": "0.05"}, {"position": "0.06"},
-            {"position": "-0.07"},
-        ]), 7)
-
-    @patch("scripts.run_entry_cycle.run_scan")
-    @patch("scripts.run_entry_cycle.secrets.choice", side_effect=[{"symbol": "ETH-SWAP-USDT"}, "SHORT"])
-    def test_one_shot_mode_randomizes_contract_and_direction_without_strategy_rules(self, choose, scan):
-        scan.return_value = {
-            "best_signal": None,
-            "random_test_entry_candidates": [
-                {"symbol": "BTC-SWAP-USDT"},
-                {"symbol": "ETH-SWAP-USDT"},
-            ],
+class SupertrendPortfolioCycleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state_path = str(Path(self.tmp.name) / "strategy_state.json")
+        self.signal = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "long_signal": True,
+            "signal_session_end_time": 1_800_000_000_000,
+            "signal_candle_open_time": 1_799_913_600_000,
         }
-        api = Mock()
+        self.scan = {
+            "strategy": "Supertrend + Bollinger exact Toobit backtest",
+            "daily_session_end_ms": 1_800_000_000_000,
+            "analyzed_contracts": 1,
+            "all_symbol_signals": [self.signal],
+            "all_signal_candidates": [self.signal],
+            "strategy_rules": {"portfolio": "max 20% each, gross <=1x"},
+        }
+
+    @patch("toobit.portfolio.run_scan")
+    def test_preview_mode_never_reads_or_mutates_account(self, scan):
+        scan.return_value = self.scan
+        client = Mock()
         with patch.dict(os.environ, {
-            "TOOBIT_AUTO_ENTRY_ENABLED": "false",
             "TOOBIT_LIVE_TRADING_ENABLED": "false",
-            "TOOBIT_ONE_SHOT_TEST_ENTRY": "true",
+            "TOOBIT_AUTO_ENTRY_ENABLED": "true",
+            "TOOBIT_STRATEGY_STATE_PATH": self.state_path,
         }, clear=False):
-            result = run_cycle(api)
-        self.assertEqual(result["selected_signal"]["symbol"], "ETH-SWAP-USDT")
-        self.assertEqual(result["selected_signal"]["side"], "SHORT")
-        self.assertTrue(result["one_shot_test_entry_requested"])
+            result = run_portfolio_cycle(client)
         self.assertEqual(result["mode"], "PREVIEW_ONLY")
         self.assertEqual(result["entry_orders_sent"], 0)
-        self.assertEqual(result["opportunity_report"]["confirmed_opportunity_count"], 0)
-        scan.assert_called_once_with(api, random_test_mode=True)
-        self.assertEqual(choose.call_count, 2)
-        api.place_ioc_entry_and_protect.assert_not_called()
-        api.configure_leverage_for_plan.assert_not_called()
+        client.get_futures_positions.assert_not_called()
+        client.place_ioc_limit_order.assert_not_called()
 
-    @patch("scripts.run_entry_cycle.run_scan")
-    def test_signal_is_preview_only_when_gates_are_closed(self, scan):
-        signal = {
-            "symbol": "BTC-SWAP-USDT",
-            "side": "LONG",
-            "score": "91",
-            "signal_candle_open_time": int(time.time() * 1000),
-        }
-        scan.return_value = {"best_signal": signal}
-        api = Mock()
+    @patch("toobit.portfolio.run_scan")
+    def test_already_processed_daily_session_does_not_duplicate_entries(self, scan):
+        scan.return_value = self.scan
+        Path(self.state_path).write_text(json.dumps({
+            "version": 1,
+            "last_processed_session_ms": self.scan["daily_session_end_ms"],
+            "positions": {},
+        }))
+        client = Mock()
+        client.get_futures_positions.return_value = []
         with patch.dict(os.environ, {
-            "TOOBIT_AUTO_ENTRY_ENABLED": "false",
-            "TOOBIT_LIVE_TRADING_ENABLED": "false",
+            "TOOBIT_LIVE_TRADING_ENABLED": "true",
+            "TOOBIT_AUTO_ENTRY_ENABLED": "true",
+            "TOOBIT_STRATEGY_STATE_PATH": self.state_path,
         }, clear=False):
-            result = run_cycle(api)
-        self.assertEqual(result["mode"], "PREVIEW_ONLY")
-        self.assertEqual(result["entry_orders_sent"], 0)
-        self.assertIn("disabled", result["reason"])
-        opportunities = result["opportunity_report"]
-        self.assertEqual(opportunities["confirmed_opportunity_count"], 1)
-        self.assertEqual(opportunities["not_traded_opportunity_count"], 1)
-        self.assertEqual(opportunities["not_traded_opportunities"][0]["symbol"], "BTC-SWAP-USDT")
+            result = run_portfolio_cycle(client)
+        self.assertEqual(result["mode"], "NO_NEW_DAILY_SESSION")
+        client.place_ioc_limit_order.assert_not_called()
+        client.set_position_stop_loss.assert_not_called()
+        client.set_position_take_profit.assert_not_called()
+
+    def test_account_metrics_use_equity_and_available_balance(self):
+        client = Mock()
+        positions = [{"position": "1", "margin": "10", "unrealizedPnL": "2"}]
+        client.get_futures_balance.return_value = [{
+            "coin": "USDT", "equity": "1000", "availableBalance": "700",
+        }]
+        equity, available = _account_metrics(client, positions)
+        self.assertEqual(equity, Decimal("1000"))
+        self.assertEqual(available, Decimal("700"))
+
+    def test_gross_exposure_counts_all_account_positions(self):
+        client = Mock()
+        client.get_contract.return_value = {"contractMultiplier": "1"}
+        client.get_mark_price.return_value = Decimal("100")
+        positions = [
+            {"symbol": "BTC-SWAP-USDT", "position": "1", "positionValue": "100"},
+            {"symbol": "ETH-SWAP-USDT", "position": "2", "positionValue": "200"},
+        ]
+        self.assertEqual(_gross_exposure(client, positions), Decimal("300"))
+
+    def test_quantity_is_rounded_down_to_exchange_step(self):
+        client = Mock()
+        client.get_contract.return_value = {
+            "contractMultiplier": "1",
+            "minTradePrecision": "0.1",
+            "filters": [{"filterType": "LOT_SIZE", "minQty": "0.1", "stepSize": "0.1"}],
+        }
         self.assertEqual(
-            opportunities["not_traded_opportunities"][0]["reason_code"],
-            "LIVE_ENTRY_GATES_DISABLED",
+            _quantity_for_notional(client, "BTC-SWAP-USDT", Decimal("109.9"), Decimal("10")),
+            Decimal("10.9"),
         )
-        api.place_ioc_entry_and_protect.assert_not_called()
-        api.configure_leverage_for_plan.assert_not_called()
-
-    @patch("scripts.run_entry_cycle.run_scan")
-    def test_daily_loss_lock_records_confirmed_signal_as_not_traded(self, scan):
-        signal = {
-            "symbol": "BTC-SWAP-USDT",
-            "side": "LONG",
-            "score": "91",
-            "signal_candle_open_time": int(time.time() * 1000),
-        }
-        scan.return_value = {"best_signal": signal}
-        api = Mock()
-        api.get_daily_risk_snapshot.return_value = {
-            "realized_pnl_usdt": Decimal("-12.10"),
-            "unrealized_pnl_usdt": Decimal("0"),
-            "fees_usdt": Decimal("0"),
-            "funding_paid_usdt": Decimal("0"),
-        }
-        with patch.dict(os.environ, {
-            "TOOBIT_AUTO_ENTRY_ENABLED": "true",
-            "TOOBIT_LIVE_TRADING_ENABLED": "true",
-        }, clear=False):
-            result = run_cycle(api)
-        self.assertEqual(result["mode"], "DAILY_RISK_LOCKED")
-        self.assertEqual(result["daily_net_pnl_usdt"], "-12.10")
-        self.assertEqual(result["entry_orders_sent"], 0)
-        audit = result["opportunity_report"]
-        self.assertEqual(audit["not_traded_opportunity_count"], 1)
-        self.assertEqual(audit["not_traded_opportunities"][0]["reason_code"], "DAILY_LOSS_LIMIT")
-        api.get_futures_positions.assert_not_called()
-        api.place_ioc_entry_and_protect.assert_not_called()
-
-    @patch("scripts.run_entry_cycle.run_scan")
-    def test_no_signal_never_calls_execution(self, scan):
-        scan.return_value = {"best_signal": None, "all_signal_candidates": []}
-        api = Mock()
-        with patch.dict(os.environ, {
-            "TOOBIT_AUTO_ENTRY_ENABLED": "true",
-            "TOOBIT_LIVE_TRADING_ENABLED": "true",
-        }, clear=False):
-            result = run_cycle(api)
-        self.assertEqual(result["mode"], "WAITING_FOR_SIGNAL")
-        self.assertEqual(result["live_readiness"], "LIVE_READY")
-        self.assertEqual(result["readiness_checks"], {
-            "auto_entry_enabled": True,
-            "live_trading_enabled": True,
-            "api_credentials_available": True,
-        })
-        self.assertEqual(result["entry_orders_sent"], 0)
-        self.assertEqual(result["opportunity_report"]["confirmed_opportunity_count"], 0)
-        api.place_ioc_entry_and_protect.assert_not_called()
-
-    @patch("scripts.run_entry_cycle.run_scan")
-    def test_no_signal_reports_preview_when_live_gates_are_closed(self, scan):
-        scan.return_value = {"best_signal": None, "all_signal_candidates": []}
-        api = Mock()
-        with patch.dict(os.environ, {
-            "TOOBIT_AUTO_ENTRY_ENABLED": "false",
-            "TOOBIT_LIVE_TRADING_ENABLED": "true",
-        }, clear=False):
-            result = run_cycle(api)
-        self.assertEqual(result["mode"], "WAITING_FOR_SIGNAL")
-        self.assertEqual(result["live_readiness"], "PREVIEW_ONLY")
-        self.assertFalse(result["readiness_checks"]["auto_entry_enabled"])
-        self.assertEqual(result["entry_orders_sent"], 0)
-        api.place_ioc_entry_and_protect.assert_not_called()
 
 
 if __name__ == "__main__":
