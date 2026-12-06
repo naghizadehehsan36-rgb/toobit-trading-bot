@@ -820,12 +820,13 @@ class ToobitFuturesClient:
     def close_position_with_ioc_and_preserve_stop(
         self, symbol: str, side: str, *, allow_live_close: bool = False,
         max_attempts: int = 3, timeout_seconds: float = 12.0,
+        require_stop: bool = True, max_slippage: Decimal | str = "0.003",
     ) -> dict[str, Any]:
-        """Close an isolated position using explicit V1 CLOSE-side IOC orders.
+        """Close an isolated position using a reconciled CLOSE-side IOC order.
 
-        The active Mark Price stop is verified before each close attempt and
-        remains untouched while any position quantity remains. Only after the
-        exchange confirms flat is the now-obsolete stop canceled and verified.
+        By default, retain and verify the existing Mark Price stop until flat.
+        Strategies without exchange-side stops may explicitly set require_stop=False;
+        no stop is created, replaced, or moved by this close path.
         """
         if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_close is not True:
             raise ToobitAPIError("Live close gate is closed")
@@ -884,28 +885,29 @@ class ToobitFuturesClient:
                     "Position has locked contracts or external pending orders; refusing close to avoid over-closing"
                 )
 
-            active = [
-                row for row in self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
-                if row.get("symbol") == symbol
-                and row.get("positionSide") == normalized_side
-                and row.get("stopOrderType") == "STOP_LOSS"
-                and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
-                and row.get("status") == "ORDER_NEW"
-                and row.get("triggerBy") == "MARK_PRICE"
-            ]
-            if len(active) != 1:
-                raise ToobitAPIError(
-                    "Exactly one active Mark Price stop must remain in place before emergency IOC close"
-                )
-            try:
-                stop_quantity = Decimal(str(active[0].get("origQty", "0")))
-                stop_price = Decimal(str(active[0]["stopPrice"]))
-            except Exception as exc:
-                raise ToobitAPIError("Cannot validate protective stop before emergency close") from exc
-            if not stop_price.is_finite() or stop_price <= 0:
-                raise ToobitAPIError("Protective Mark Price stop price is invalid")
-            if stop_quantity != 0 and stop_quantity < quantity:
-                raise ToobitAPIError("Protective Mark Price stop does not cover the full position")
+            if require_stop:
+                active = [
+                    row for row in self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
+                    if row.get("symbol") == symbol
+                    and row.get("positionSide") == normalized_side
+                    and row.get("stopOrderType") == "STOP_LOSS"
+                    and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                    and row.get("status") == "ORDER_NEW"
+                    and row.get("triggerBy") == "MARK_PRICE"
+                ]
+                if len(active) != 1:
+                    raise ToobitAPIError(
+                        "Exactly one active Mark Price stop must remain before IOC close"
+                    )
+                try:
+                    stop_quantity = Decimal(str(active[0].get("origQty", "0")))
+                    stop_price = Decimal(str(active[0]["stopPrice"]))
+                except Exception as exc:
+                    raise ToobitAPIError("Cannot validate protective stop before IOC close") from exc
+                if not stop_price.is_finite() or stop_price <= 0:
+                    raise ToobitAPIError("Protective Mark Price stop price is invalid")
+                if stop_quantity != 0 and stop_quantity < quantity:
+                    raise ToobitAPIError("Protective Mark Price stop does not cover the full position")
             contract = self.get_contract(symbol)
             minimum, step = contract_quantity_rules(contract)
             if quantity < minimum or quantity % step != 0:
@@ -919,7 +921,7 @@ class ToobitFuturesClient:
                 contract_multiplier=contract["contractMultiplier"],
                 bids=book["b"], asks=book["a"],
                 price_tick=next(x["tickSize"] for x in contract["filters"] if x.get("filterType") == "PRICE_FILTER"),
-                max_slippage="0.003", min_depth_multiple="1",
+                max_slippage=max_slippage, min_depth_multiple="1",
             )
             client_id = f"bot-close-{int(time.time() * 1000)}-{attempt}"
             close_side = "SELL_CLOSE" if normalized_side == "LONG" else "BUY_CLOSE"
@@ -975,8 +977,8 @@ class ToobitFuturesClient:
         ), Decimal("0"))
         if remaining > 0:
             raise ToobitAPIError(
-                f"Emergency IOC close incomplete; {remaining} contracts remain. "
-                "Protective Mark Price stop has intentionally been preserved."
+                f"IOC close incomplete; {remaining} contracts remain. "
+                + ("Protective Mark Price stop remains active." if require_stop else "No protective stop is configured by this strategy.")
             )
         # Flat is confirmed; only now remove the obsolete fixed stop.
         algo = self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
