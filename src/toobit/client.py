@@ -28,7 +28,6 @@ from .sizing import PositionPlan, calculate_position_plan, contract_quantity_rul
 from .execution_guard import build_ioc_limit_plan
 from .risk import stop_price_from_entry
 from .position_state import create_position_state, save_position_state
-from .position_limits import MAX_OPEN_POSITIONS
 from .daily_risk import DEFAULT_DAILY_LOSS_LIMIT, daily_loss_limit_hit, new_daily_state, update_daily_snapshot, utc_day_key
 
 
@@ -1184,14 +1183,15 @@ class ToobitFuturesClient:
     def place_ioc_limit_order(
         self, *, symbol: str, side: str,
         quantity_contracts: Decimal | str | int | float,
-        planned_total_risk_usdt: Decimal | str | int | float,
+        planned_total_risk_usdt: Decimal | str | int | float | None,
         allow_live_order: bool = False, reconcile_timeout_seconds: float = 3.0,
+        max_slippage: Decimal | str = "0.003",
     ) -> dict[str, Any]:
         """Submit one explicitly enabled IOC opening order and reconcile its final fill.
 
-        This is a live TRADE mutation. It is intentionally not called by the
-        scanner. A separate manager must immediately protect any non-zero fill
-        with a verified exchange-side Mark Price stop before normal operation.
+        This is a live TRADE mutation. For legacy callers, a positive planned
+        risk value is capped at 6 USDT. Strategy callers may pass None because
+        this strategy exits on its daily signal rather than fixed TP/SL orders.
         """
         if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_order is not True:
             raise ToobitAPIError("Live order gate is closed; explicit code and environment opt-in are both required")
@@ -1201,11 +1201,14 @@ class ToobitFuturesClient:
         if normalized_side not in {"LONG", "SHORT"}:
             raise ValueError("side must be LONG or SHORT")
         quantity = Decimal(str(quantity_contracts))
-        risk = Decimal(str(planned_total_risk_usdt))
+        risk = None if planned_total_risk_usdt is None else Decimal(str(planned_total_risk_usdt))
+        slip_cap = Decimal(str(max_slippage))
         if not quantity.is_finite() or quantity <= 0:
             raise ValueError("quantity_contracts must be finite and positive")
-        if not risk.is_finite() or risk <= 0 or risk > Decimal("6.00"):
+        if risk is not None and (not risk.is_finite() or risk <= 0 or risk > Decimal("6.00")):
             raise ToobitAPIError("Planned all-in trade risk must be positive and <= 6.00 USDT")
+        if not slip_cap.is_finite() or slip_cap <= 0 or slip_cap >= 1:
+            raise ValueError("max_slippage must be positive and below 100%")
 
         # Recompute the account-wide UTC daily loss immediately before any
         # opening-order preparation. Missing/partial account data fails closed.
@@ -1251,7 +1254,7 @@ class ToobitFuturesClient:
                 contracts=quantity,
                 contract_multiplier=contract["contractMultiplier"],
                 bids=book["b"], asks=book["a"], price_tick=tick,
-                max_slippage="0.003", min_depth_multiple="3",
+                max_slippage=slip_cap, min_depth_multiple="3",
             )
         except (KeyError, ValueError, ArithmeticError) as exc:
             raise ToobitAPIError(f"Live IOC order-book preflight failed: {exc}") from exc
@@ -1270,14 +1273,10 @@ class ToobitFuturesClient:
             row for row in positions
             if abs(Decimal(str(row.get("position", "0")))) > 0
         ]
-        if any(row.get("symbol") == symbol for row in open_positions):
+        same_symbol_positions = [row for row in open_positions if row.get("symbol") == symbol]
+        if any(row.get("side") != normalized_side for row in same_symbol_positions):
             raise ToobitAPIError(
-                f"An open position already exists for {symbol}; duplicate-symbol entry refused"
-            )
-        if len(open_positions) >= MAX_OPEN_POSITIONS:
-            raise ToobitAPIError(
-                f"Account already has the maximum {MAX_OPEN_POSITIONS} open positions; "
-                "new entry refused"
+                f"An opposite-side position already exists for {symbol}; refusing to hedge the strategy position"
             )
 
         # Pending regular orders and STOP plan orders could independently
