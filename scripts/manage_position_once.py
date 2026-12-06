@@ -31,7 +31,7 @@ def main() -> int:
         )
     except Exception as exc:
         notify_telegram_safely(
-            "🔴 Toobit bot: Supertrend/Bollinger exit manager failed.\n"
+            "🔴 Toobit bot: dual-strategy exit manager failed.\n"
             f"Error: {type(exc).__name__}: {str(exc)[:180]}"
         )
         raise
@@ -39,9 +39,10 @@ def main() -> int:
     notifications = []
     for position in result.get("closed_positions", []):
         notifications.append(notify_telegram_safely(
-            "⚫ Toobit bot: daily Supertrend/Bollinger exit confirmed.\n"
-            f"Symbol: {position['symbol']}\n"
-            "Reason: one or more long-entry conditions are no longer true."
+            "⚫ Toobit bot: strategy exit confirmed.\n"
+            f"Strategy: {position.get('strategy_id', 'unknown')}\n"
+            f"Symbol: {position['symbol']} | {position.get('side', 'LONG')}\n"
+            f"Reason: {position.get('exit_reason', 'strategy exit signal')}."
         ))
     result["telegram_notifications"] = notifications
     print(json.dumps(result, default=encode, sort_keys=True))
