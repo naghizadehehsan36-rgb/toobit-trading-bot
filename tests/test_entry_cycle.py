@@ -159,6 +159,40 @@ class SupertrendPortfolioCycleTests(unittest.TestCase):
         saved = json.loads(Path(self.state_path).read_text())
         self.assertEqual(saved["positions"], {})
 
+    @patch("toobit.portfolio.run_scan")
+    def test_legacy_momentum_position_blocks_new_strategy_entries(self, scan):
+        scan.return_value = self.scan
+        legacy_path = str(Path(self.tmp.name) / "open_position.json")
+        Path(legacy_path).write_text(json.dumps({
+            "version": 2,
+            "positions": {
+                "AVAAI-SWAP-USDT|SHORT": {
+                    "version": 2, "symbol": "AVAAI-SWAP-USDT", "side": "SHORT",
+                    "quantity_contracts": "2", "entry_price": "1",
+                    "opened_at_ms": 1, "peak_roi_percent": "0",
+                    "stop_roi_percent": "-32", "take_profit_roi_percent": "100",
+                    "stop_loss_enabled": True,
+                }
+            },
+        }))
+        client = Mock()
+        client.get_futures_positions.return_value = [{
+            "symbol": "AVAAI-SWAP-USDT", "side": "SHORT", "position": "2",
+            "positionValue": "200",
+        }]
+        with patch.dict(os.environ, {
+            "TOOBIT_LIVE_TRADING_ENABLED": "true",
+            "TOOBIT_AUTO_ENTRY_ENABLED": "true",
+            "TOOBIT_STRATEGY_STATE_PATH": self.state_path,
+            "TOOBIT_POSITION_STATE_PATH": legacy_path,
+        }, clear=False):
+            result = run_portfolio_cycle(client)
+        self.assertEqual(result["mode"], "LEGACY_POSITIONS_BLOCKING_STRATEGY")
+        self.assertEqual(result["legacy_positions_requiring_reconciliation"][0]["symbol"], "AVAAI-SWAP-USDT")
+        client.place_ioc_limit_order.assert_not_called()
+        client.get_futures_balance.assert_not_called()
+        client.flash_close_position.assert_not_called()
+
     def test_account_metrics_use_equity_and_available_balance(self):
         client = Mock()
         positions = [{"position": "1", "margin": "10", "unrealizedPnL": "2"}]
