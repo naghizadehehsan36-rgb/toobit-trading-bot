@@ -54,17 +54,17 @@ class SupertrendBollingerScanTests(unittest.TestCase):
 
     @patch("toobit.scan.analyze_daily_bars")
     @patch("toobit.scan.pair_12h_into_daily", return_value=[object()] * 40)
-    def test_incomplete_symbol_data_blocks_portfolio_scan(self, pair, analyze):
-        analyze.side_effect = [
+    def test_incomplete_symbol_data_blocks_portfolio_scan(self, _pair, analyze):
+        outcomes = [
             {"symbol": "BTC-SWAP-USDT", "long_signal": True, "side": "LONG",
              "signal_session_end_time": 1_799_999_940_000},
             ValueError("missing daily session"),
         ]
         def analyze_or_raise(symbol, bars):
-            result = analyze.side_effect.pop(0)
-            if isinstance(result, Exception):
-                raise result
-            return result
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
         analyze.side_effect = analyze_or_raise
         with self.assertRaises(ToobitAPIError):
             run_scan(self.client)
