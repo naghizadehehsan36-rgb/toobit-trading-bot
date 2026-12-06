@@ -1581,8 +1581,10 @@ class ToobitFuturesClient:
             "takeProfitROI": Decimal("100"),
             "takeProfitPrice": target_price,
             "takeProfitTrigger": "MARK_PRICE",
-            "exitVerification": exits,
             "stopLossPlaced": True,
+            "takeProfitPlaced": True,
+            "stopLossVerification": stop_result,
+            "takeProfitVerification": take_profit_result,
             "entry": entry_result,
             "entryReconciliationError": str(entry_error) if entry_error else None,
         }
