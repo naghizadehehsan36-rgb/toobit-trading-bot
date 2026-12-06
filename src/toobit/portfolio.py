@@ -20,6 +20,7 @@ from .daily_risk import (
 from .scan import run_scan
 from .sizing import contract_quantity_rules
 from .strategy_state import load_strategy_state, save_strategy_state
+from .position_state import load_position_states, save_position_states
 
 D = Decimal
 MAX_ASSET_WEIGHT = D("0.20")
@@ -243,6 +244,37 @@ def _close_strategy_position(client: Any, state: dict[str, Any], symbol: str) ->
     return {"symbol": symbol, "closed": True, "exchange_result": close}
 
 
+def _reconcile_legacy_positions(
+    client: Any, positions: list[dict[str, Any]], strategy_state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Do not silently adopt old momentum positions into the new strategy."""
+    legacy_path = os.getenv("TOOBIT_POSITION_STATE_PATH", ".state/open_position.json")
+    legacy_states = load_position_states(legacy_path)
+    strategy_keys = set(strategy_state["positions"])
+    still_open: list[dict[str, Any]] = []
+    changed = False
+    for key, legacy in list(legacy_states.items()):
+        if key in strategy_keys:
+            continue
+        symbol = str(legacy["symbol"])
+        side = str(legacy["side"]).upper()
+        row = _find_position(positions, symbol)
+        if row is not None:
+            still_open.append({
+                "symbol": symbol,
+                "side": side,
+                "reason": "legacy momentum position; not auto-adopted into the daily long-only strategy",
+            })
+            continue
+        # The old position is confirmed flat. Only now clean up its stale exits/state.
+        client.cancel_position_exit_orders(symbol, side)
+        legacy_states.pop(key, None)
+        changed = True
+    if changed:
+        save_position_states(legacy_path, legacy_states)
+    return still_open
+
+
 def _daily_loss_locked(client: Any, now_ms: int) -> tuple[bool, Decimal]:
     snapshot = client.get_daily_risk_snapshot(timestamp_ms=now_ms)
     daily = update_daily_snapshot(new_daily_state(utc_day_key(now_ms)), **snapshot)
@@ -291,6 +323,8 @@ def run_portfolio_cycle(
     # Exit checks always run before considering new entries. Only positions
     # explicitly recorded in strategy_state.json are bot-managed by this strategy.
     positions = _open_positions(api)
+    legacy_positions = _reconcile_legacy_positions(api, positions, state)
+    result["legacy_positions_requiring_reconciliation"] = legacy_positions
     for key, position_state in list(state["positions"].items()):
         symbol = str(position_state["symbol"])
         signal = signals.get(symbol)
@@ -318,6 +352,15 @@ def run_portfolio_cycle(
         result["mode"] = "STRATEGY_EXIT_RECONCILIATION"
         result["open_position_count"] = len(_open_positions(api))
         result["strategy_managed_position_count"] = len(state["positions"])
+        return result
+
+    if legacy_positions:
+        result["mode"] = "LEGACY_POSITIONS_BLOCKING_STRATEGY"
+        result["reason"] = (
+            "Existing positions from the previous momentum strategy must be closed or explicitly reconciled "
+            "before the new strategy can open positions. They are left untouched."
+        )
+        result["open_position_count"] = len(_open_positions(api))
         return result
 
     auto_entry = os.getenv("TOOBIT_AUTO_ENTRY_ENABLED", "").lower() == "true"
