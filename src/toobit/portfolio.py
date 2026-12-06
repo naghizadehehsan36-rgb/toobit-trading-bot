@@ -568,9 +568,34 @@ def _run_supertrend_bollinger_cycle(
     return result
 
 
-# Strategy execution is dispatched through the registry. New strategies register
-# an executor with the same keyword-only contract instead of modifying this
-# portfolio engine or the workflow entry points.
+# Every scheduled cycle runs both strategy engines. Calls are deliberately sequential:
+# Toobit account state is shared, so this avoids races while preserving independent
+# signal/state/position ownership. Workflow-level concurrency also serializes jobs.
+from threading import RLock
+_CYCLE_LOCK = RLock()
+STRATEGY_ORDER = ("supertrend_bollinger", "ensemble_trend_following")
+
+def _shared_risk_assessment(client: Any) -> dict[str, Any]:
+    """Account-wide entry gate shared by both strategies; all positions count."""
+    now_ms = int(time.time() * 1000)
+    positions = _open_positions(client)
+    equity, available = _account_metrics(client, positions)
+    gross = _gross_exposure(client, positions)
+    locked, pnl = _daily_loss_locked(client, now_ms)
+    capacity = max(D("0"), equity * MAX_GROSS_LEVERAGE - gross)
+    allowed = not locked and capacity > 0 and available > 0
+    return {
+        "entries_allowed": allowed,
+        "daily_loss_locked": locked,
+        "daily_net_pnl_usdt": pnl,
+        "account_equity_usdt": equity,
+        "available_balance_usdt": available,
+        "gross_exposure_usdt": gross,
+        "gross_exposure_multiple": gross / equity,
+        "gross_capacity_usdt": capacity,
+        "max_gross_exposure_multiple": MAX_GROSS_LEVERAGE,
+    }
+
 def run_portfolio_cycle(
     client: ToobitFuturesClient | None = None,
     *,
@@ -578,33 +603,99 @@ def run_portfolio_cycle(
     allow_exits: bool = True,
     strategy_id: str | None = None,
 ) -> dict[str, Any]:
+    """Run both strategies on every cycle under one sequential shared risk gate.
+
+    Passing strategy_id explicitly retains a single-strategy compatibility path
+    for tests and controlled maintenance; scheduled workflows omit it.
+    """
     from .strategies import load_builtin_strategies
     from .strategies.registry import get_strategy_executor
 
+    api = client or ToobitFuturesClient()
     load_builtin_strategies()
-    selected = (strategy_id or os.getenv("TOOBIT_STRATEGY_ID") or "supertrend_bollinger").strip()
-    executor = get_strategy_executor(selected)
-
-    # Each strategy receives its own durable state file. This prevents a newly
-    # added strategy from interpreting another strategy's positions/session as
-    # its own. The current built-in keeps its existing state path for migration.
+    selected_ids = (strategy_id,) if strategy_id else STRATEGY_ORDER
+    combined: dict[str, Any] = {
+        "mode": "DUAL_STRATEGY_CYCLE_COMPLETE",
+        "strategies": [],
+        "opened_positions": [],
+        "closed_positions": [],
+        "rebalanced_positions": [],
+        "not_traded_opportunities": [],
+        "entry_orders_sent": 0,
+        "strategy_errors": [],
+        "shared_risk_checks": [],
+    }
     state_env = "TOOBIT_STRATEGY_STATE_PATH"
     previous_state_path = os.environ.get(state_env)
-    if selected == "supertrend_bollinger":
-        selected_state_path = previous_state_path or STATE_PATH_DEFAULT
-    else:
-        selected_state_path = (
-            os.getenv(f"TOOBIT_{selected.upper()}_STATE_PATH")
-            or f".state/strategies/{selected}.json"
-        )
-    os.environ[state_env] = selected_state_path
-    try:
-        result = executor(client, allow_entries=allow_entries, allow_exits=allow_exits)
-    finally:
-        if previous_state_path is None:
-            os.environ.pop(state_env, None)
-        else:
-            os.environ[state_env] = previous_state_path
-    result.setdefault("strategy_id", selected)
-    result.setdefault("strategy_state_path", selected_state_path)
-    return result
+
+    with _CYCLE_LOCK:
+        for selected in selected_ids:
+            # Assess the same live account after the preceding strategy has
+            # finished. A failed/missing risk snapshot blocks entries, not exits.
+            try:
+                risk = _shared_risk_assessment(api)
+                combined["shared_risk_checks"].append({"before_strategy": selected, **risk})
+                strategy_entries = allow_entries and risk["entries_allowed"]
+            except Exception as exc:
+                risk = {"entries_allowed": False,
+                        "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
+                combined["shared_risk_checks"].append({"before_strategy": selected, **risk})
+                strategy_entries = False
+
+            if selected == "supertrend_bollinger":
+                selected_path = previous_state_path or STATE_PATH_DEFAULT
+            else:
+                selected_path = (
+                    os.getenv(f"TOOBIT_{selected.upper()}_STATE_PATH")
+                    or f".state/strategies/{selected}.json"
+                )
+            os.environ[state_env] = selected_path
+            try:
+                executor = get_strategy_executor(selected)
+                result = executor(api, allow_entries=strategy_entries, allow_exits=allow_exits)
+                if not isinstance(result, dict):
+                    raise TypeError(f"{selected} executor returned a non-dict result")
+                result.setdefault("strategy_id", selected)
+                result.setdefault("strategy_state_path", selected_path)
+            except Exception as exc:
+                result = {
+                    "strategy_id": selected,
+                    "mode": "STRATEGY_ERROR",
+                    "fatal_error": f"{type(exc).__name__}: {str(exc)[:220]}",
+                }
+                combined["strategy_errors"].append(result["fatal_error"])
+            finally:
+                if previous_state_path is None:
+                    os.environ.pop(state_env, None)
+                else:
+                    os.environ[state_env] = previous_state_path
+
+            combined["strategies"].append(result)
+            for field in ("opened_positions", "closed_positions",
+                          "rebalanced_positions", "not_traded_opportunities"):
+                rows = result.get(field) or []
+                if isinstance(rows, list):
+                    for row in rows:
+                        if isinstance(row, dict):
+                            tagged = dict(row)
+                            tagged.setdefault("strategy_id", selected)
+                            combined[field].append(tagged)
+            combined["entry_orders_sent"] += int(result.get("entry_orders_sent", 0) or 0)
+            if result.get("fatal_error") and result["fatal_error"] not in combined["strategy_errors"]:
+                combined["strategy_errors"].append(result["fatal_error"])
+
+        # Final independent read-back gives one account-wide exposure report.
+        try:
+            combined["shared_risk_after_cycle"] = _shared_risk_assessment(api)
+            combined["open_position_count"] = len(_open_positions(api))
+        except Exception as exc:
+            combined["shared_risk_after_cycle"] = {
+                "entries_allowed": False,
+                "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+            }
+            combined["strategy_errors"].append("Final shared-risk reconciliation failed")
+
+    if combined["strategy_errors"]:
+        combined["mode"] = "DUAL_STRATEGY_COMPLETED_WITH_ERRORS"
+        combined["fatal_error"] = "; ".join(combined["strategy_errors"])
+    return combined
