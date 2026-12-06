@@ -16,7 +16,6 @@ from toobit.client import ToobitFuturesClient
 from toobit.market_data import ToobitMarketData
 from toobit.scan import run_scan
 from toobit.sizing import contract_quantity_rules, calculate_cost_aware_position_plan
-from toobit.position_limits import MAX_OPEN_POSITIONS
 from toobit.daily_risk import (
     DEFAULT_DAILY_LOSS_LIMIT, daily_loss_limit_hit, daily_net_pnl,
     new_daily_state, update_daily_snapshot, utc_day_key,
@@ -266,7 +265,9 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
             )
             return finish()
 
-    # Recheck the account-wide open-position cap before sizing/configuration.
+    # Existing positions are reconciled for reporting only; there is no account-wide
+    # maximum-position-count gate. Capital, margin, per-position sizing, and risk checks
+    # remain the controls on additional exposure.
     try:
         positions = api.get_futures_positions()
         open_count = count_open_positions(positions)
@@ -282,21 +283,7 @@ def run_cycle(client: ToobitFuturesClient | None = None) -> dict:
         return finish()
 
     result["open_positions"] = open_count
-    result["max_open_positions"] = MAX_OPEN_POSITIONS
-    if open_count >= MAX_OPEN_POSITIONS:
-        result["mode"] = "MAX_POSITION_CAP_REACHED"
-        result["reason"] = (
-            f"Account already has the maximum {MAX_OPEN_POSITIONS} open positions; "
-            "new entries are blocked"
-        )
-        _record_opportunity_outcomes(
-            opportunity_report, "rejected_by_position_capacity", confirmed_opportunities,
-            reason_code="MAX_OPEN_POSITIONS",
-            reason=result["reason"],
-            open_positions=open_count,
-            max_open_positions=MAX_OPEN_POSITIONS,
-        )
-        return finish()
+    result["position_count_limit"] = None
 
     # Record every lower-ranked signal too: current strategy deliberately submits
     # only best_signal per cycle, even when spare capacity remains.

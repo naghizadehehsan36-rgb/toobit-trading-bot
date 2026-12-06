@@ -18,6 +18,13 @@ class EntryCycleTests(unittest.TestCase):
         self.assertEqual(count_open_positions([
             {"position": "0.01"}, {"position": "-0.02"}, {"position": "0"},
         ]), 2)
+        # Position count is informational only; seven existing positions are
+        # counted accurately and are not subject to a hard-coded cap.
+        self.assertEqual(count_open_positions([
+            {"position": "0.01"}, {"position": "-0.02"}, {"position": "0.03"},
+            {"position": "-0.04"}, {"position": "0.05"}, {"position": "0.06"},
+            {"position": "-0.07"},
+        ]), 7)
 
     @patch("scripts.run_entry_cycle.run_scan")
     @patch("scripts.run_entry_cycle.secrets.choice", side_effect=[{"symbol": "ETH-SWAP-USDT"}, "SHORT"])
@@ -75,60 +82,6 @@ class EntryCycleTests(unittest.TestCase):
         )
         api.place_ioc_entry_and_protect.assert_not_called()
         api.configure_leverage_for_plan.assert_not_called()
-
-    @patch("scripts.run_entry_cycle.run_scan")
-    def test_full_position_cap_reports_every_confirmed_signal_as_rejected(self, scan):
-        btc = {
-            "symbol": "BTC-SWAP-USDT", "side": "LONG", "score": "95",
-            "signal_candle_open_time": int(time.time() * 1000),
-        }
-        eth = {
-            "symbol": "ETH-SWAP-USDT", "side": "SHORT", "score": "87",
-            "signal_candle_open_time": int(time.time() * 1000),
-        }
-        scan.return_value = {
-            "best_signal": btc,
-            "all_signal_candidates": [btc, eth],
-        }
-        api = Mock()
-        api.api_key = "test-key"
-        api.api_secret = "test-secret"
-        api.get_daily_risk_snapshot.return_value = {
-            "realized_pnl_usdt": Decimal("0"),
-            "unrealized_pnl_usdt": Decimal("0"),
-            "fees_usdt": Decimal("0"),
-            "funding_paid_usdt": Decimal("0"),
-        }
-        api.get_futures_positions.return_value = [
-            {"symbol": "BTC-SWAP-USDT", "position": "0.01"},
-            {"symbol": "ETH-SWAP-USDT", "position": "-0.02"},
-            {"symbol": "SOL-SWAP-USDT", "position": "0.03"},
-            {"symbol": "XRP-SWAP-USDT", "position": "-0.04"},
-            {"symbol": "DOGE-SWAP-USDT", "position": "0.05"},
-        ]
-        with patch.dict(os.environ, {
-            "TOOBIT_AUTO_ENTRY_ENABLED": "true",
-            "TOOBIT_LIVE_TRADING_ENABLED": "true",
-            "TOOBIT_ONE_SHOT_TEST_ENTRY": "false",
-        }, clear=False):
-            result = run_cycle(api)
-
-        self.assertEqual(result["mode"], "MAX_POSITION_CAP_REACHED")
-        self.assertEqual(result["open_positions"], 5)
-        audit = result["opportunity_report"]
-        self.assertEqual(audit["confirmed_opportunity_count"], 2)
-        self.assertEqual(audit["rejected_by_position_capacity_count"], 2)
-        self.assertEqual(
-            {item["symbol"] for item in audit["rejected_by_position_capacity"]},
-            {"BTC-SWAP-USDT", "ETH-SWAP-USDT"},
-        )
-        self.assertTrue(all(
-            item["reason_code"] == "MAX_OPEN_POSITIONS"
-            for item in audit["rejected_by_position_capacity"]
-        ))
-        self.assertEqual(audit["not_traded_opportunity_count"], 0)
-        api.get_contract.assert_not_called()
-        api.place_ioc_entry_and_protect.assert_not_called()
 
     @patch("scripts.run_entry_cycle.run_scan")
     def test_daily_loss_lock_records_confirmed_signal_as_not_traded(self, scan):
