@@ -39,8 +39,9 @@ class EntryExitProtectionIntegrationTests(unittest.TestCase):
                      patch.object(self.client, "get_futures_positions", return_value=[position]), \
                      patch.object(self.client, "get_contract", return_value=self.contract), \
                      patch.object(self.client, "get_mark_price", return_value=Decimal("100")), \
-                     patch.object(self.client, "set_position_exit_orders", return_value={"verified": True}) as exits, \
-                                          patch.object(self.client, "_request", return_value={"serverTime": 1800000000000}):
+                     patch.object(self.client, "set_position_stop_loss", return_value={"verified": True}) as stop, \
+                     patch.object(self.client, "set_position_take_profit", return_value={"verified": True}) as take_profit, \
+                     patch.object(self.client, "_request", return_value={"serverTime": 1800000000000}):
                     result = self.client.place_ioc_entry_and_protect(
                         symbol="BTC-SWAP-USDT", side="LONG",
                         quantity_contracts=quantity,
@@ -56,9 +57,14 @@ class EntryExitProtectionIntegrationTests(unittest.TestCase):
         self.assertEqual(result["stopLossROI"], Decimal("-32"))
         self.assertEqual(result["takeProfitTrigger"], "MARK_PRICE")
         self.assertTrue(result["stopLossPlaced"])
-        exits.assert_called_once()
-        self.assertEqual(exits.call_args.args[:2], ("BTC-SWAP-USDT", "LONG"))
-        self.assertEqual(exits.call_args.args[2:], (Decimal("96.8"), Decimal("110.2")) )
+        stop.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("96.8"), trigger_by="MARK_PRICE"
+        )
+        take_profit.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("110.2"), trigger_by="MARK_PRICE"
+        )
+        self.assertTrue(result["stopLossPlaced"])
+        self.assertTrue(result["takeProfitPlaced"])
 
     def test_exit_pair_verification_failure_attempts_emergency_close(self):
         position = {
@@ -72,7 +78,7 @@ class EntryExitProtectionIntegrationTests(unittest.TestCase):
              patch.object(self.client, "get_futures_positions", return_value=[position]), \
              patch.object(self.client, "get_contract", return_value=self.contract), \
              patch.object(self.client, "get_mark_price", return_value=Decimal("100")), \
-             patch.object(self.client, "set_position_exit_orders", side_effect=RuntimeError("read-back mismatch")), \
+             patch.object(self.client, "set_position_stop_loss", side_effect=RuntimeError("stop read-back mismatch")), \
              patch.object(self.client, "cancel_position_exit_orders", return_value={"exit_orders_active": False}), \
              patch.object(self.client, "flash_close_position", return_value={"closed": True}) as close:
             result = self.client.place_ioc_entry_and_protect(
