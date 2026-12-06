@@ -358,6 +358,26 @@ def run_portfolio_cycle(
                     "reason": "Untracked position is included in gross exposure but will not be modified",
                 })
 
+        # Hard account-wide 1x ceiling takes precedence over the per-asset
+        # rebalance buffer. If market movement has pushed gross exposure above
+        # equity, reduce bot-managed positions first; unmanaged positions are
+        # counted but never modified.
+        if gross > equity:
+            managed_rows = [
+                row for row in positions
+                if f"{row['symbol']}|LONG" in state["positions"] and row.get("side") == "LONG"
+            ]
+            managed_rows.sort(key=lambda row: _position_notional(api, row), reverse=True)
+            for row in managed_rows:
+                if gross <= equity:
+                    break
+                closed = _close_strategy_position(api, state, str(row["symbol"]))
+                result["closed_positions"].append({
+                    **closed, "exit_reason": "hard account-wide gross exposure exceeded 1x equity",
+                })
+                positions = _open_positions(api)
+                gross = _gross_exposure(api, positions)
+
         target_weight = min(MAX_ASSET_WEIGHT, D("1") / D(len(active_symbols))) if active_symbols else D("0")
         result["target_weight_per_active_symbol"] = target_weight
 
@@ -388,6 +408,18 @@ def run_portfolio_cycle(
             equity, available = _account_metrics(api, positions)
             gross = _gross_exposure(api, positions)
             target_notional = equity * target_weight
+            if current is not None:
+                current_leverage = _d(current.get("leverage", "0"), "position leverage")
+                if current_leverage > D("1.02"):
+                    _close_strategy_position(api, state, symbol)
+                    result["closed_positions"].append({
+                        "symbol": symbol, "closed": True,
+                        "exit_reason": "strategy requires 1x leverage; existing position exceeded 1x",
+                    })
+                    current = None
+                    positions = _open_positions(api)
+                    equity, available = _account_metrics(api, positions)
+                    gross = _gross_exposure(api, positions)
             if current is not None:
                 current_notional = _position_notional(api, current)
                 current_weight = current_notional / equity
