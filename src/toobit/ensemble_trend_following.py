@@ -217,6 +217,23 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
         equity,available=_account_metrics(api,positions)
         gross=_gross_exposure(api,positions)
         result["account_equity_usdt"]=equity
+        # The same account-wide 1x ceiling applies across both strategies and
+        # manual positions. Reduce only Ensemble-owned exposure when drift has
+        # pushed total gross above equity; never touch another owner's position.
+        if gross>equity:
+            owned_rows=[p for p in positions if f"{p['symbol']}|{p['side']}" in state["positions"]]
+            owned_rows.sort(key=lambda p:_position_notional(api,p),reverse=True)
+            for row in owned_rows:
+                if gross<=equity: break
+                owned_symbol,owned_side=row["symbol"],row["side"]
+                closed=_close(api,owned_symbol,owned_side)
+                state["positions"].pop(f"{owned_symbol}|{owned_side}",None)
+                save_state(path,state)
+                result["closed_positions"].append({"symbol":owned_symbol,"side":owned_side,
+                    "exchange_result":closed,"exit_reason":"shared account gross exposure exceeded 1x equity"})
+                positions=_open_positions(api)
+                equity,available=_account_metrics(api,positions)
+                gross=_gross_exposure(api,positions)
         weights=_target_weights(scan["active"])
         for symbol,x in sorted(active.items()):
             positions=_open_positions(api)
