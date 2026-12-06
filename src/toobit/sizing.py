@@ -11,8 +11,6 @@ from .leverage import (
 )
 from .execution_guard import CostBudget, calculate_cost_budget
 
-D = Decimal
-
 
 def dec(value: Decimal | str | int | float, name: str) -> Decimal:
     try:
@@ -291,96 +289,4 @@ def calculate_cost_aware_position_plan(
             low = midpoint
         else:
             high = midpoint
-    return best
-
-
-def calculate_structure_position_plan(
-    *, symbol: str, risk_budget_usdt: Decimal | str | int | float,
-    available_margin_usdt: Decimal | str | int | float,
-    max_margin_fraction: Decimal | str | int | float,
-    target_margin_usdt: Decimal | str | int | float,
-    max_position_margin_usdt: Decimal | str | int | float,
-    entry_price: Decimal | str | int | float,
-    stop_price: Decimal | str | int | float,
-    contract_multiplier: Decimal | str | int | float,
-    quantity_step: Decimal | str | int | float,
-    minimum_quantity: Decimal | str | int | float,
-    leverage_tiers: Iterable[LeverageTier],
-    entry_fee_rate: Decimal | str | int | float,
-    exit_fee_rate: Decimal | str | int | float,
-    slippage_rate_per_leg: Decimal | str | int | float,
-    funding_rate_per_period: Decimal | str | int | float,
-    funding_periods_reserved: int,
-) -> CostAwarePositionPlan:
-    """Size against structural stop distance and all-in risk, with a liquidation buffer."""
-    risk = dec(risk_budget_usdt, "risk_budget_usdt")
-    available = dec(available_margin_usdt, "available_margin_usdt")
-    fraction = dec(max_margin_fraction, "max_margin_fraction")
-    target_margin = min(dec(target_margin_usdt, "target_margin_usdt"),
-                        dec(max_position_margin_usdt, "max_position_margin_usdt"),
-                        available * fraction)
-    entry, stop = dec(entry_price, "entry_price"), dec(stop_price, "stop_price")
-    multiplier = dec(contract_multiplier, "contract_multiplier")
-    step, minimum = dec(quantity_step, "quantity_step"), dec(minimum_quantity, "minimum_quantity")
-    tiers = list(leverage_tiers)
-    if risk <= 0 or target_margin < 1 or entry <= 0 or stop <= 0 or multiplier <= 0 or step <= 0 or minimum <= 0:
-        raise ValueError("invalid structural sizing inputs or less than 1 USDT margin available")
-    if not (D("0") < fraction <= D("1")) or not tiers:
-        raise ValueError("invalid margin fraction or missing leverage tiers")
-    distance = abs(entry-stop)
-    if distance <= 0:
-        raise ValueError("structural stop must differ from entry")
-    min_valid = (minimum/step).to_integral_value(rounding=ROUND_CEILING)*step
-    # Keep planned stop loss at <=50% of isolated margin ROI as a conservative
-    # buffer before liquidation; exchange maintenance-margin tiers remain authoritative.
-    stop_safe_leverage = int((D("0.50")/(distance/entry)).to_integral_value(rounding=ROUND_DOWN))
-    best = None
-    for tier in tiers:
-        leverage = min(int(tier.max_leverage), MAX_BOT_LEVERAGE, stop_safe_leverage)
-        if leverage < MIN_BOT_LEVERAGE:
-            continue
-        per_contract_notional = entry*multiplier
-        max_by_margin = (target_margin*D(leverage)/per_contract_notional/step).to_integral_value(rounding=ROUND_DOWN)
-        max_by_risk = (risk/(distance*multiplier)/step).to_integral_value(rounding=ROUND_DOWN)
-        max_units = int(min(max_by_margin, max_by_risk))
-        if max_units <= 0:
-            continue
-        lo, hi, valid = 1, max_units, None
-        while lo <= hi:
-            units = (lo+hi)//2
-            qty = step*D(units)
-            notional = qty*per_contract_notional
-            try:
-                actual_tier = select_max_leverage(symbol, notional, tiers)
-                actual_lev = min(actual_tier, MAX_BOT_LEVERAGE, stop_safe_leverage)
-                if actual_lev != leverage or actual_lev < MIN_BOT_LEVERAGE:
-                    raise ValueError("candidate falls outside its selected leverage tier")
-                margin = notional/D(actual_lev)
-                stop_roi = -(distance/entry)*D(actual_lev)*D(100)
-                position = PositionPlan(
-                    leverage=actual_lev, quantity_contracts=qty, notional_usdt=notional,
-                    margin_usdt=margin, planned_stop_loss_usdt=qty*multiplier*distance,
-                    stop_roi_percent=stop_roi,
-                )
-                costs = calculate_cost_budget(
-                    risk_budget_usdt=risk, position_notional_usdt=notional,
-                    leverage=actual_lev, entry_fee_rate=entry_fee_rate,
-                    exit_fee_rate=exit_fee_rate, slippage_rate_per_leg=slippage_rate_per_leg,
-                    funding_rate_per_period=funding_rate_per_period,
-                    funding_periods_reserved=funding_periods_reserved,
-                    initial_stop_roi_percent=stop_roi, stop_loss_enabled=True,
-                )
-                all_in = position.planned_stop_loss_usdt + costs.total_reserved_costs_usdt
-                if margin <= target_margin and position.planned_stop_loss_usdt <= risk and all_in <= risk:
-                    valid = CostAwarePositionPlan(position, costs, all_in)
-                    lo = units+1
-                else:
-                    hi = units-1
-            except ValueError:
-                hi = units-1
-        if valid and valid.position.quantity_contracts >= min_valid:
-            if best is None or valid.position.margin_usdt > best.position.margin_usdt:
-                best = valid
-    if best is None:
-        raise ValueError("no exchange-valid quantity fits 1-2 USDT isolated margin and the all-in structural-stop risk cap")
     return best

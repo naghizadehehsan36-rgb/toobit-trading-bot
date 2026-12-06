@@ -208,12 +208,11 @@ class ToobitFuturesClient:
         tiers = self.get_leverage_tiers(symbol, mark_price)
         allowed = select_max_leverage(symbol, plan.notional_usdt, tiers)
         policy_leverage = select_bot_leverage(symbol, plan.notional_usdt, tiers)
-        if plan.leverage < MIN_BOT_LEVERAGE or plan.leverage > policy_leverage:
+        if plan.leverage != policy_leverage:
             raise ToobitAPIError(
-                f"Planned leverage {plan.leverage}x is outside the permitted "
-                f"{MIN_BOT_LEVERAGE}x-{policy_leverage}x range for {symbol} "
-                f"(risk-tier maximum {allowed}x; bot cap {MAX_BOT_LEVERAGE}x; "
-                "structural-stop liquidation buffer may require a lower setting)"
+                f"Planned leverage {plan.leverage}x does not match the policy-selected "
+                f"{policy_leverage}x for {symbol} (risk-tier maximum {allowed}x; "
+                f"bot range {MIN_BOT_LEVERAGE}x-{MAX_BOT_LEVERAGE}x)"
             )
         changed = self.set_leverage(symbol, plan.leverage)
         confirmed = self.get_account_leverage(symbol)
@@ -1228,7 +1227,7 @@ class ToobitFuturesClient:
                 contracts=quantity,
                 contract_multiplier=contract["contractMultiplier"],
                 bids=book["b"], asks=book["a"], price_tick=tick,
-                max_slippage="0.003", min_depth_multiple="5",
+                max_slippage="0.003", min_depth_multiple="3",
             )
         except (KeyError, ValueError, ArithmeticError) as exc:
             raise ToobitAPIError(f"Live IOC order-book preflight failed: {exc}") from exc
@@ -1376,17 +1375,12 @@ class ToobitFuturesClient:
         self, *, symbol: str, side: str,
         quantity_contracts: Decimal | str | int | float,
         planned_total_risk_usdt: Decimal | str | int | float,
-        stop_loss_price: Decimal | str | int | float | None = None,
-        take_profit_price: Decimal | str | int | float | None = None,
-        planned_stop_loss_usdt: Decimal | str | int | float | None = None,
-        reserved_costs_usdt: Decimal | str | int | float | None = None,
         allow_live_order: bool = False,
     ) -> dict[str, Any]:
-        """IOC entry followed by verified Mark Price structural SL/TP.
+        """IOC entry followed by verified full-position -32% SL / +100% TP.
 
-        Adaptive absolute levels are supplied by the strategy. Legacy ROI levels
-        remain only for explicit older callers; the current entry pipeline passes
-        both structural prices.
+        Both exits use Toobit's Mark Price trigger. If either cannot be verified,
+        the position is emergency-closed and the close is reconciled.
         """
         if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_order is not True:
             raise ToobitAPIError("Live entry/take-profit gate is closed")
@@ -1455,51 +1449,14 @@ class ToobitFuturesClient:
             tick = Decimal(str(price_filters[0]["tickSize"]))
             if not tick.is_finite() or tick <= 0:
                 raise ValueError("invalid price tick")
-            if (stop_loss_price is None) != (take_profit_price is None):
-                raise ValueError("both adaptive stop_loss_price and take_profit_price are required together")
-            if stop_loss_price is not None:
-                raw_stop = Decimal(str(stop_loss_price))
-                raw_target = Decimal(str(take_profit_price))
-                if not raw_stop.is_finite() or not raw_target.is_finite():
-                    raise ValueError("adaptive exit prices must be finite")
-                if normalized_side == "LONG" and not raw_stop < actual_entry < raw_target:
-                    raise ValueError("adaptive LONG exits do not bracket actual fill price")
-                if normalized_side == "SHORT" and not raw_target < actual_entry < raw_stop:
-                    raise ValueError("adaptive SHORT exits do not bracket actual fill price")
-            else:
-                raw_stop = stop_price_from_entry(actual_entry, leverage, normalized_side, "-32")
-                raw_target = stop_price_from_entry(actual_entry, leverage, normalized_side, "100")
+            raw_stop = stop_price_from_entry(actual_entry, leverage, normalized_side, "-32")
+            raw_target = stop_price_from_entry(actual_entry, leverage, normalized_side, "100")
             stop_rounding = ROUND_FLOOR if normalized_side == "LONG" else ROUND_CEILING
             target_rounding = ROUND_CEILING if normalized_side == "LONG" else ROUND_FLOOR
             stop_price = (raw_stop / tick).to_integral_value(rounding=stop_rounding) * tick
             target_price = (raw_target / tick).to_integral_value(rounding=target_rounding) * tick
             if stop_price <= 0 or target_price <= 0:
                 raise ValueError("rounded stop-loss or take-profit price is not positive")
-            if normalized_side == "LONG" and not stop_price < actual_entry < target_price:
-                raise ValueError("rounded adaptive LONG exits do not bracket actual fill")
-            if normalized_side == "SHORT" and not target_price < actual_entry < stop_price:
-                raise ValueError("rounded adaptive SHORT exits do not bracket actual fill")
-            actual_stop_loss = abs(actual_entry-stop_price)*actual_quantity*Decimal(str(contract["contractMultiplier"]))
-            if not actual_stop_loss.is_finite() or actual_stop_loss <= 0:
-                raise ValueError("actual stop-loss amount is invalid")
-            # Apply the new 1-2 USDT structural-risk policy only to callers that
-            # explicitly supply adaptive exit prices; legacy callers retain their
-            # prior ROI-based behavior.
-            if stop_loss_price is not None:
-                if allocated_margin < Decimal("1.00") or allocated_margin > Decimal("2.00"):
-                    raise ValueError("actual isolated margin is outside the approved 1-2 USDT range")
-                if actual_stop_loss/allocated_margin*Decimal("100") > Decimal("50"):
-                    raise ValueError("actual structural stop exceeds the 50% isolated-margin liquidation buffer")
-                if planned_stop_loss_usdt is not None:
-                    planned_stop = Decimal(str(planned_stop_loss_usdt))
-                    if not planned_stop.is_finite() or planned_stop <= 0 or actual_stop_loss > planned_stop:
-                        raise ValueError("actual fill makes structural stop loss exceed the preflight stop-risk amount")
-                if reserved_costs_usdt is not None:
-                    reserved_costs = Decimal(str(reserved_costs_usdt))
-                    total_cap = Decimal(str(planned_total_risk_usdt))
-                    if not reserved_costs.is_finite() or reserved_costs < 0 or actual_stop_loss+reserved_costs > total_cap:
-                        raise ValueError("actual fill plus reserved costs exceeds the all-in trade risk cap")
-                raise ValueError("rounded adaptive SHORT exits do not bracket actual fill")
         except (KeyError, StopIteration, ValueError, ArithmeticError) as exc:
             try:
                 close_result = self.flash_close_position(symbol, normalized_side)
@@ -1523,7 +1480,7 @@ class ToobitFuturesClient:
                 self.cancel_position_exit_orders(symbol, normalized_side)
             except Exception as close_error:
                 raise ToobitAPIError(
-                    f"CRITICAL: adaptive take-profit target was already crossed but close/cleanup failed; "
+                    f"CRITICAL: +100% ROI take-profit target was already crossed but close/cleanup failed; "
                     f"manual account reconciliation required: {close_error}"
                 ) from close_error
             return {
@@ -1544,8 +1501,7 @@ class ToobitFuturesClient:
                 symbol=symbol, side=normalized_side,
                 quantity_contracts=actual_quantity, entry_price=actual_entry,
                 opened_at_ms=opened_at_ms, target_roi_percent="100",
-                stop_loss_enabled=True, stop_loss_price=stop_price,
-                take_profit_price=target_price,
+                stop_loss_enabled=True,
             )
             state_path = os.getenv("TOOBIT_POSITION_STATE_PATH", ".state/open_position.json")
             save_position_state(state_path, position_state)
@@ -1569,10 +1525,10 @@ class ToobitFuturesClient:
             "actualQuantity": actual_quantity,
             "actualEntryPrice": actual_entry,
             "leverage": leverage,
-            "stopLossROI": None if stop_loss_price is not None else Decimal("-32"),
+            "stopLossROI": Decimal("-32"),
             "stopLossPrice": stop_price,
             "stopLossTrigger": "MARK_PRICE",
-            "takeProfitROI": None if take_profit_price is not None else Decimal("100"),
+            "takeProfitROI": Decimal("100"),
             "takeProfitPrice": target_price,
             "takeProfitTrigger": "MARK_PRICE",
             "exitVerification": exits,
@@ -1582,9 +1538,9 @@ class ToobitFuturesClient:
         }
 
     def set_max_leverage(self, symbol: str) -> dict[str, Any]:
-        """Legacy helper: cap the symbol's highest listed leverage at 500x.
+        """Legacy helper: cap the symbol's highest listed leverage at 30x.
 
-        Strategy entries use stop-distance-aware configure_leverage_for_plan instead.
+        Strategy entries use size-aware configure_leverage_for_plan instead.
         """
         tiers = self.get_risk_limits(symbol)
         highest = max(tier["maxLeverage"] for tier in tiers)
@@ -1599,5 +1555,5 @@ class ToobitFuturesClient:
             "symbol": symbol,
             "configuredLeverage": int(result["leverage"]),
             "riskTiers": tiers,
-            "note": "The bot caps leverage at 500x; position-size risk tiers and structural-stop buffers may require a lower value.",
+            "note": "The bot caps leverage at 30x; position-size risk tiers may require a lower value.",
         }

@@ -31,7 +31,7 @@ class ReadOnlyScanTests(unittest.TestCase):
         market = market_cls.return_value
         market.server_time.side_effect = [1_700_000_000_000, 1_700_000_000_100]
         market.contract_tickers_24h.return_value = [
-            {"s": "LIQUID-SWAP-USDT", "qv": "1000001"},
+            {"s": "LIQUID-SWAP-USDT", "qv": "1000000"},
             {"s": "THIN-SWAP-USDT", "qv": "999999.99"},
         ]
 
