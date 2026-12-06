@@ -584,6 +584,27 @@ def run_portfolio_cycle(
     load_builtin_strategies()
     selected = (strategy_id or os.getenv("TOOBIT_STRATEGY_ID") or "supertrend_bollinger").strip()
     executor = get_strategy_executor(selected)
-    result = executor(client, allow_entries=allow_entries, allow_exits=allow_exits)
+
+    # Each strategy receives its own durable state file. This prevents a newly
+    # added strategy from interpreting another strategy's positions/session as
+    # its own. The current built-in keeps its existing state path for migration.
+    state_env = "TOOBIT_STRATEGY_STATE_PATH"
+    previous_state_path = os.environ.get(state_env)
+    if selected == "supertrend_bollinger":
+        selected_state_path = previous_state_path or STATE_PATH_DEFAULT
+    else:
+        selected_state_path = (
+            os.getenv(f"TOOBIT_{selected.upper()}_STATE_PATH")
+            or f".state/strategies/{selected}.json"
+        )
+    os.environ[state_env] = selected_state_path
+    try:
+        result = executor(client, allow_entries=allow_entries, allow_exits=allow_exits)
+    finally:
+        if previous_state_path is None:
+            os.environ.pop(state_env, None)
+        else:
+            os.environ[state_env] = previous_state_path
     result.setdefault("strategy_id", selected)
+    result.setdefault("strategy_state_path", selected_state_path)
     return result
