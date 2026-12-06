@@ -201,7 +201,7 @@ class IocOrderClientTests(unittest.TestCase):
         submit.assert_called_once()
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
-    def test_five_existing_positions_block_sixth_entry(self):
+    def test_five_existing_positions_do_not_trigger_a_count_cap(self):
         existing = [
             {"symbol": "ETH-SWAP-USDT", "side": "LONG", "position": "1"},
             {"symbol": "SOL-SWAP-USDT", "side": "SHORT", "position": "2"},
@@ -217,13 +217,16 @@ class IocOrderClientTests(unittest.TestCase):
              patch.object(self.client, "get_order_book_snapshot", return_value=(self.book, 500)), \
              patch.object(self.client, "get_account_leverage", return_value={"marginType": "ISOLATED"}), \
              patch.object(self.client, "get_futures_positions", return_value=existing), \
-             patch.object(self.client, "_request") as submit:
-            with self.assertRaises(Exception):
-                self.client.place_ioc_limit_order(
-                    symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
-                    planned_total_risk_usdt="0.20", allow_live_order=True,
-                )
-        submit.assert_not_called()
+             patch.object(self.client, "get_open_regular_orders", return_value=[]), \
+             patch.object(self.client, "get_open_algo_orders", side_effect=[[], []]), \
+             patch.object(self.client, "_request", return_value={}) as submit, \
+             patch.object(self.client, "get_regular_order", side_effect=self._mock_order_lookup):
+            result = self.client.place_ioc_limit_order(
+                symbol="BTC-SWAP-USDT", side="LONG", quantity_contracts="1",
+                planned_total_risk_usdt="0.20", allow_live_order=True,
+            )
+        self.assertEqual(result["executedQuantity"], Decimal("1"))
+        submit.assert_called_once()
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
     def test_slow_order_book_refused_before_submission(self):

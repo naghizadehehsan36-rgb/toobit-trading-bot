@@ -1,4 +1,4 @@
-"""Send an alert only after the entry cycle confirms a protected live position."""
+"""Notify Telegram about confirmed daily strategy portfolio actions."""
 from __future__ import annotations
 
 import json
@@ -9,25 +9,28 @@ from toobit.telegram import notify_telegram_safely
 
 def main() -> int:
     report = json.loads(Path("entry-report.json").read_text(encoding="utf-8"))
-    execution = report.get("execution") or {}
-    entry = execution.get("entry_result") or {}
-    if entry.get("opened") is not True:
-        print(json.dumps({"telegram_notification": {"status": "skipped", "reason": "no_confirmed_entry"}}))
+    opened = report.get("opened_positions") or []
+    closed = report.get("closed_positions") or []
+    rebalanced = report.get("rebalanced_positions") or []
+    if not opened and not closed and not rebalanced:
+        print(json.dumps({"telegram_notification": {"status": "skipped", "reason": "no_portfolio_change"}}))
         return 0
 
-    symbol = execution.get("symbol", "unknown")
-    side = execution.get("side", "unknown")
-    message = (
-        "🟢 Toobit bot: protected position opened\n"
-        f"Symbol: {symbol}\n"
-        f"Signal side: {execution.get('signal_side', 'n/a')}\n"
-        f"Executed side: {side}\n"
-        f"Entry: {entry.get('actualEntryPrice', 'n/a')}\n"
-        f"Quantity: {entry.get('actualQuantity', 'n/a')}\n"
-        f"Stop loss: -32% ROI at {entry.get('stopLossPrice', 'n/a')} (MARK_PRICE)\n"
-        f"Take profit: +100% ROI at {entry.get('takeProfitPrice', 'n/a')} (MARK_PRICE)"
-    )
-    result = notify_telegram_safely(message)
+    lines = ["📊 Toobit bot: Supertrend + Bollinger portfolio update"]
+    for row in opened:
+        lines.append(
+            f"🟢 LONG opened: {row['symbol']} | qty {row['executed_quantity']} "
+            f"| avg {row['average_entry_price']} | 1x isolated"
+        )
+    for row in rebalanced:
+        lines.append(
+            f"🔄 Rebalanced: {row['symbol']} | {row['action']} "
+            f"| qty {row['executed_quantity']} | 1x isolated"
+        )
+    for row in closed:
+        lines.append(f"⚫ LONG closed: {row['symbol']} | daily signal no longer valid")
+    lines.append("Exit rule: close when any daily Supertrend/Bollinger entry condition fails.")
+    result = notify_telegram_safely("\n".join(lines))
     print(json.dumps({"telegram_notification": result}, sort_keys=True))
     return 0
 

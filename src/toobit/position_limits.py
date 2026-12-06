@@ -1,3 +1,3 @@
-"""Shared account-wide open-position safety limit."""
+"""Deprecated compatibility module: the bot has no concurrent-position count cap."""
 
-MAX_OPEN_POSITIONS = 5
+MAX_OPEN_POSITIONS = None

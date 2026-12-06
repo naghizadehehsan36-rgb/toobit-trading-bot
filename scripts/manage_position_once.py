@@ -1,15 +1,13 @@
-"""Run one authenticated position-manager cycle from GitHub Actions."""
+"""Run one authenticated daily-signal exit reconciliation cycle."""
 from __future__ import annotations
 
 import json
 import os
 import sys
 from decimal import Decimal
-from pathlib import Path
 
 from toobit.client import ToobitFuturesClient
-from toobit.position_manager import manage_position_once
-from toobit.position_state import load_position_states
+from toobit.portfolio import run_portfolio_cycle
 from toobit.telegram import notify_telegram_safely
 
 
@@ -27,43 +25,28 @@ def main() -> int:
     if not os.getenv("TOOBIT_API_KEY") or not os.getenv("TOOBIT_API_SECRET"):
         raise SystemExit("Toobit API credentials are missing")
 
-    state_path = Path(os.getenv("TOOBIT_POSITION_STATE_PATH", ".state/open_position.json"))
-    client = ToobitFuturesClient()
-    before_states = load_position_states(state_path)
     try:
-        result = manage_position_once(client)
+        result = run_portfolio_cycle(
+            ToobitFuturesClient(), allow_entries=False, allow_exits=True,
+        )
     except Exception as exc:
-        notification = notify_telegram_safely(
-            "🔴 Toobit bot: position manager encountered an error.\n"
+        notify_telegram_safely(
+            "🔴 Toobit bot: Supertrend/Bollinger exit manager failed.\n"
             f"Error: {type(exc).__name__}: {str(exc)[:180]}"
         )
-        print(json.dumps({"telegram_error_notification": notification}, sort_keys=True))
         raise
 
     notifications = []
-    after_states = load_position_states(state_path)
-    for key, state in before_states.items():
-        if key not in after_states:
-            notifications.append(notify_telegram_safely(
-                "⚫ Toobit bot: position no longer appears open on the exchange.\n"
-                f"Symbol: {state['symbol']}\n"
-                f"Side: {state['side']}\n"
-                "The bot's persisted exit-management state has been cleared."
-            ))
-
-    for position in result.get("managed_positions", []):
-        if position.get("exits_updated"):
-            notifications.append(notify_telegram_safely(
-                "🛡️ Toobit bot: both Mark Price exits verified.\n"
-                f"Symbol: {position['symbol']}\n"
-                f"Side: {position['side']}\n"
-                f"Current ROI: {position['current_roi_percent']}%\n"
-                f"Stop-loss: {position['stop_loss_roi_percent']}% ROI at {position['stop_loss_price']}\n"
-                f"Take-profit: +{position['take_profit_roi_percent']}% ROI at {position['take_profit_price']}"
-            ))
-
+    for position in result.get("closed_positions", []):
+        notifications.append(notify_telegram_safely(
+            "⚫ Toobit bot: daily Supertrend/Bollinger exit confirmed.\n"
+            f"Symbol: {position['symbol']}\n"
+            "Reason: one or more long-entry conditions are no longer true."
+        ))
     result["telegram_notifications"] = notifications
     print(json.dumps(result, default=encode, sort_keys=True))
+    if result.get("fatal_error"):
+        raise RuntimeError(result["fatal_error"])
     return 0
 
 
