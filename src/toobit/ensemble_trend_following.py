@@ -220,9 +220,9 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
         equity,available=_account_metrics(api,positions)
         gross=_bot_gross_exposure(api,positions,ensemble_state=state)
         result["account_equity_usdt"]=equity
-        # The same bot-owned 1x allocation applies across both strategies and
-        # manual positions. Reduce only Ensemble-owned exposure when drift has
-        # pushed total gross above equity; never touch another owner's position.
+        # The same bot-owned 1x allocation applies across both strategies, not manual
+        # positions. Reduce only Ensemble-owned exposure when bot gross drifts
+        # above equity; never touch another owner's position.
         if gross>equity:
             owned_rows=[p for p in positions if f"{p['symbol']}|{p['side']}" in state["positions"]]
             owned_rows.sort(key=lambda p:_position_notional(api,p),reverse=True)
