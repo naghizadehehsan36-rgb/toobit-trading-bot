@@ -9,18 +9,37 @@ from toobit.telegram import notify_telegram_safely
 
 
 def _read_report(path: str = "entry-report.json") -> dict[str, Any]:
-    """Read the last JSON object, tolerating harmless console lines around it."""
-    lines = Path(path).read_text(encoding="utf-8").splitlines()
-    for line in reversed(lines):
+    """Read the report JSON, including pretty-printed multi-line output.
+
+    The entry workflow tees the strategy's indented JSON to this file. Prefer
+    parsing the complete document; retain a line-oriented fallback for older
+    reports that contain harmless console output around a one-line JSON object.
+    """
+    content = Path(path).read_text(encoding="utf-8").strip()
+    if not content:
+        raise ValueError("entry-report.json is empty")
+
+    try:
+        report = json.loads(content)
+    except json.JSONDecodeError:
+        report = None
+
+    if isinstance(report, dict):
+        return report
+
+    # Backward compatibility for historical files with log lines surrounding
+    # a compact one-line JSON report.
+    for line in reversed(content.splitlines()):
         candidate = line.strip()
         if not candidate.startswith("{"):
             continue
         try:
-            report = json.loads(candidate)
+            parsed = json.loads(candidate)
         except json.JSONDecodeError:
             continue
-        if isinstance(report, dict):
-            return report
+        if isinstance(parsed, dict):
+            return parsed
+
     raise ValueError("entry-report.json contains no valid JSON report")
 
 
@@ -53,7 +72,7 @@ def build_message(report: dict[str, Any]) -> str | None:
         )
     for row in closed:
         lines.append(f"⚫ Position closed: {row['symbol']} | {row.get('side', 'LONG')} | strategy {row.get('strategy_id', strategy)} | {row.get('exit_reason', 'signal exit')}")
-    return "\\n".join(lines)
+    return "\\n".join(lines).replace("\\\\n", "\\n")
 
 
 def main() -> int:
