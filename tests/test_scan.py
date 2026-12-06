@@ -1,111 +1,85 @@
 import unittest
-from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from toobit.scan import run_scan, _trade_flow_imbalance, _oi_change_score
+from toobit.client import ToobitAPIError
+from toobit.scan import run_scan
 
 
-class ReadOnlyScanTests(unittest.TestCase):
-    def test_taker_flow_uses_aggressive_side_and_quote_notional(self):
-        imbalance, buy, sell = _trade_flow_imbalance([
-            {"p": "10", "q": "2", "ibm": False},
-            {"p": "5", "q": "2", "ibm": True},
-        ])
-        self.assertEqual(buy, Decimal("20"))
-        self.assertEqual(sell, Decimal("10"))
-        self.assertEqual(imbalance, Decimal("1") / Decimal("3"))
-
-    def test_open_interest_momentum_score_uses_available_windows(self):
-        self.assertEqual(_oi_change_score(Decimal("1"), Decimal("-2")), Decimal("0"))
-        self.assertEqual(_oi_change_score(None, Decimal("2")), Decimal("1"))
-        self.assertIsNone(_oi_change_score(None, None))
-
-    @patch("toobit.scan._check_clock")
-    @patch("toobit.scan.ToobitMarketData")
-    def test_random_test_selection_still_enforces_minimum_turnover(self, market_cls, _clock):
-        client = Mock()
-        client.get_exchange_info.return_value = {"contracts": [
-            {"symbol": "LIQUID-SWAP-USDT", "status": "TRADING", "inverse": False, "quoteAsset": "USDT"},
-            {"symbol": "THIN-SWAP-USDT", "status": "TRADING", "inverse": False, "quoteAsset": "USDT"},
+class SupertrendBollingerScanTests(unittest.TestCase):
+    def setUp(self):
+        self.client = Mock()
+        self.client.get_exchange_info.return_value = {"contracts": [
+            {"symbol": "BTC-SWAP-USDT", "underlying": "BTC", "status": "TRADING",
+             "inverse": False, "quoteAsset": "USDT"},
+            {"symbol": "DOGE-SWAP-USDT", "underlying": "DOGE", "status": "TRADING",
+             "inverse": False, "quoteAsset": "USDT"},
+            {"symbol": "BAD-SWAP-USDT", "underlying": "BAD", "status": "TRADING",
+             "inverse": False, "quoteAsset": "USDT"},
         ]}
-        market = market_cls.return_value
-        market.server_time.side_effect = [1_700_000_000_000, 1_700_000_000_100]
-        market.contract_tickers_24h.return_value = [
-            {"s": "LIQUID-SWAP-USDT", "qv": "1000000"},
-            {"s": "THIN-SWAP-USDT", "qv": "999999.99"},
-        ]
+        self.market_patcher = patch("toobit.scan.ToobitMarketData")
+        self.market_cls = self.market_patcher.start()
+        self.addCleanup(self.market_patcher.stop)
+        self.market = self.market_cls.return_value
+        self.market.server_time.return_value = 1_800_000_000_000
+        self.market.klines.return_value = [["placeholder"]]
+        self.clock_patcher = patch("toobit.scan._check_clock")
+        self.clock_patcher.start()
+        self.addCleanup(self.clock_patcher.stop)
 
-        report = run_scan(client, random_test_mode=True)
+    @patch("toobit.scan.analyze_daily_bars")
+    @patch("toobit.scan.pair_12h_into_daily", return_value=[object()] * 40)
+    def test_scans_only_backtested_universe_and_returns_long_candidates(self, _pair, analyze):
+        session_end = self.market.server_time.return_value - 60_000
+        def signal(symbol, bars):
+            return {
+                "symbol": symbol, "side": "LONG" if symbol.startswith("BTC") else None,
+                "long_signal": symbol.startswith("BTC"),
+                "signal_session_end_time": session_end,
+                "signal_candle_open_time": session_end - 86_400_000,
+            }
+        analyze.side_effect = signal
 
-        self.assertEqual(report["eligible_contracts"], 1)
-        self.assertEqual(
-            [row["symbol"] for row in report["random_test_entry_candidates"]],
-            ["LIQUID-SWAP-USDT"],
-        )
-        market.depth.assert_not_called()
-
-    @patch("toobit.scan._check_clock")
-    @patch("toobit.scan.ToobitMarketData")
-    def test_scan_reports_read_only_and_sends_no_orders(self, market_cls, _clock):
-        client = Mock()
-        client.get_exchange_info.return_value = {"contracts": []}
-        market = market_cls.return_value
-        market.server_time.side_effect = [1_700_000_000_000, 1_700_000_000_100]
-        market.contract_tickers_24h.return_value = []
-
-        report = run_scan(client)
+        report = run_scan(self.client)
 
         self.assertEqual(report["mode"], "READ_ONLY")
-        self.assertEqual(report["eligible_contracts"], 0)
-        self.assertEqual(report["failed_contracts"], 0)
-        self.assertEqual(report["entry_orders_sent"], 0)
-        self.assertIsNone(report["best_signal"])
-        self.assertEqual(report["all_signal_candidates"], [])
-        self.assertEqual(report["all_signal_candidate_count"], 0)
-        self.assertEqual(len(report["strategy_diagnostics"]["selection_rules"]), 2)
-        self.assertNotIn("place_order", str(client.method_calls))
-        market.funding_rates.assert_not_called()
-        market.open_interest.assert_not_called()
+        self.assertEqual(report["analyzed_contracts"], 2)
+        self.assertEqual(report["active_long_count"], 1)
+        self.assertEqual([x["symbol"] for x in report["all_signal_candidates"]], ["BTC-SWAP-USDT"])
+        self.assertEqual(report["best_signal"]["symbol"], "BTC-SWAP-USDT")
+        self.assertIn("BAD", report["missing_contracts"])
+        self.assertEqual(self.market.klines.call_count, 2)
+        for call in self.market.klines.call_args_list:
+            self.assertEqual(call.kwargs["interval"], "12h")
+            self.assertEqual(call.kwargs["limit"], 1000)
 
-
-    @patch("toobit.scan.time.time", return_value=1_700_000_000)
-    @patch("toobit.scan._check_clock")
-    @patch("toobit.scan.ToobitMarketData")
-    def test_many_stale_order_books_skip_symbols_without_market_wide_safe_mode(
-        self, market_cls, _clock, _time
-    ):
-        client = Mock()
-        symbols = [f"TEST{i}-SWAP-USDT" for i in range(5)]
-        client.get_exchange_info.return_value = {"contracts": [
-            {"symbol": symbol, "status": "TRADING", "inverse": False, "quoteAsset": "USDT"}
-            for symbol in symbols
-        ]}
-        market = market_cls.return_value
-        market.server_time.side_effect = [1_700_000_000_000, 1_700_000_000_000]
-        market.contract_tickers_24h.return_value = [
-            {"s": symbol, "qv": "2000000"} for symbol in symbols
+    @patch("toobit.scan.analyze_daily_bars")
+    @patch("toobit.scan.pair_12h_into_daily", return_value=[object()] * 40)
+    def test_incomplete_symbol_data_blocks_portfolio_scan(self, pair, analyze):
+        analyze.side_effect = [
+            {"symbol": "BTC-SWAP-USDT", "long_signal": True, "side": "LONG",
+             "signal_session_end_time": 1_799_999_940_000},
+            ValueError("missing daily session"),
         ]
-        market.klines.return_value = []
-        market.depth.return_value = {
-            "t": 1_699_999_997_000,
-            "b": [["99.9", "10"]],
-            "a": [["100.1", "10"]],
-        }
+        def analyze_or_raise(symbol, bars):
+            result = analyze.side_effect.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        analyze.side_effect = analyze_or_raise
+        with self.assertRaises(ToobitAPIError):
+            run_scan(self.client)
 
-        report = run_scan(client)
-
-        self.assertEqual(report["mode"], "READ_ONLY")
-        self.assertEqual(report["eligible_contracts"], 5)
-        self.assertEqual(report["stale_order_book_contracts"], 5)
-        self.assertEqual(report["systemic_market_data_failures"], 0)
-        self.assertEqual(report["failed_contracts"], 5)
-        self.assertEqual(report["analyzed_contracts"], 0)
-        self.assertEqual(
-            report["non_fatal_failure_reasons"]["stale_order_book_timestamp_symbol_skipped"],
-            5,
-        )
-        self.assertEqual(report["entry_orders_sent"], 0)
-
+    @patch("toobit.scan.analyze_daily_bars")
+    @patch("toobit.scan.pair_12h_into_daily", return_value=[object()] * 40)
+    def test_session_mismatch_blocks_portfolio_scan(self, _pair, analyze):
+        analyze.side_effect = [
+            {"symbol": "BTC-SWAP-USDT", "long_signal": True, "side": "LONG",
+             "signal_session_end_time": 1_799_999_940_000},
+            {"symbol": "DOGE-SWAP-USDT", "long_signal": False, "side": None,
+             "signal_session_end_time": 1_799_913_540_000},
+        ]
+        with self.assertRaisesRegex(ToobitAPIError, "session mismatch"):
+            run_scan(self.client)
 
 
 if __name__ == "__main__":
