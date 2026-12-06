@@ -12,15 +12,12 @@ from .daily_risk import (
     save_daily_state, update_daily_snapshot,
 )
 from .position_state import load_position_states, position_key, save_position_states
-from .position_limits import MAX_OPEN_POSITIONS
 from .risk import stop_price_from_entry
 
 
 class PositionManagementError(RuntimeError):
     """Raised when a live position cannot be reconciled safely."""
 
-
-MAX_MANAGED_POSITIONS = MAX_OPEN_POSITIONS
 DEFAULT_STOP_LOSS_ROI_PERCENT = Decimal("-32")
 DEFAULT_TAKE_PROFIT_ROI_PERCENT = Decimal("100")
 
