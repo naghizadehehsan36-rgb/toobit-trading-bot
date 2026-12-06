@@ -67,6 +67,98 @@ class SupertrendPortfolioCycleTests(unittest.TestCase):
         client.set_position_stop_loss.assert_not_called()
         client.set_position_take_profit.assert_not_called()
 
+    @patch("toobit.portfolio.run_scan")
+    def test_live_cycle_opens_long_strategy_position_at_one_x(self, scan):
+        scan.return_value = self.scan
+        client = Mock()
+        client.get_futures_positions.return_value = []
+        client.get_futures_balance.return_value = [{
+            "coin": "USDT", "equity": "1000", "availableBalance": "1000",
+        }]
+        client.get_daily_risk_snapshot.return_value = {
+            "realized_pnl_usdt": Decimal("0"),
+            "unrealized_pnl_usdt": Decimal("0"),
+            "fees_usdt": Decimal("0"),
+            "funding_paid_usdt": Decimal("0"),
+        }
+        client.get_account_leverage.return_value = {"marginType": "ISOLATED", "leverage": "1"}
+        client.get_mark_price.return_value = Decimal("100")
+        client.get_contract.return_value = {
+            "contractMultiplier": "1",
+            "minTradePrecision": "0.1",
+            "filters": [{"filterType": "LOT_SIZE", "minQty": "0.1", "stepSize": "0.1"}],
+        }
+        position = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "2",
+            "avgPrice": "100", "leverage": "1", "positionValue": "200",
+            "margin": "200", "marginType": "ISOLATED", "unrealizedPnL": "0",
+        }
+        def submit(**kwargs):
+            client.get_futures_positions.return_value = [position]
+            return {"executedQuantity": Decimal("2"), "averageFillPrice": Decimal("100"), "status": "FILLED"}
+        client.place_ioc_limit_order.side_effect = submit
+
+        with patch.dict(os.environ, {
+            "TOOBIT_LIVE_TRADING_ENABLED": "true",
+            "TOOBIT_AUTO_ENTRY_ENABLED": "true",
+            "TOOBIT_STRATEGY_STATE_PATH": self.state_path,
+        }, clear=False):
+            result = run_portfolio_cycle(client)
+
+        self.assertEqual(result["mode"], "STRATEGY_PORTFOLIO_RECONCILED")
+        self.assertEqual(result["entry_orders_sent"], 1)
+        self.assertEqual(result["opened_positions"][0]["symbol"], "BTC-SWAP-USDT")
+        client.place_ioc_limit_order.assert_called_once()
+        order_kwargs = client.place_ioc_limit_order.call_args.kwargs
+        self.assertEqual(order_kwargs["side"], "LONG")
+        self.assertIsNone(order_kwargs["planned_total_risk_usdt"])
+        self.assertEqual(order_kwargs["max_slippage"], Decimal("0.00045"))
+        client.place_ioc_entry_and_protect.assert_not_called()
+        client.set_position_stop_loss.assert_not_called()
+        client.set_position_take_profit.assert_not_called()
+        saved = json.loads(Path(self.state_path).read_text())
+        self.assertEqual(saved["positions"]["BTC-SWAP-USDT|LONG"]["quantity_contracts"], "2")
+
+    @patch("toobit.portfolio.run_scan")
+    def test_manager_closes_strategy_long_when_daily_signal_fails(self, scan):
+        scan.return_value = {
+            **self.scan,
+            "all_symbol_signals": [{**self.signal, "long_signal": False, "side": None}],
+            "all_signal_candidates": [],
+        }
+        Path(self.state_path).write_text(json.dumps({
+            "version": 1,
+            "last_processed_session_ms": 0,
+            "positions": {
+                "BTC-SWAP-USDT|LONG": {
+                    "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                    "quantity_contracts": "2", "entry_price": "100", "opened_at_ms": 1,
+                }
+            },
+        }))
+        position = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "2",
+            "avgPrice": "100", "leverage": "1", "positionValue": "200",
+            "margin": "200", "marginType": "ISOLATED", "unrealizedPnL": "0",
+        }
+        client = Mock()
+        client.get_futures_positions.side_effect = [[position], [position], [], []]
+        client.flash_close_position.return_value = {"closed": True}
+        with patch.dict(os.environ, {
+            "TOOBIT_LIVE_TRADING_ENABLED": "true",
+            "TOOBIT_AUTO_ENTRY_ENABLED": "false",
+            "TOOBIT_STRATEGY_STATE_PATH": self.state_path,
+        }, clear=False):
+            result = run_portfolio_cycle(client, allow_entries=False, allow_exits=True)
+        self.assertEqual(result["mode"], "STRATEGY_EXIT_RECONCILIATION")
+        self.assertEqual(len(result["closed_positions"]), 1)
+        client.flash_close_position.assert_called_once_with("BTC-SWAP-USDT", "LONG")
+        client.cancel_position_exit_orders.assert_called_once_with("BTC-SWAP-USDT", "LONG")
+        client.set_position_stop_loss.assert_not_called()
+        client.set_position_take_profit.assert_not_called()
+        saved = json.loads(Path(self.state_path).read_text())
+        self.assertEqual(saved["positions"], {})
+
     def test_account_metrics_use_equity_and_available_balance(self):
         client = Mock()
         positions = [{"position": "1", "margin": "10", "unrealizedPnL": "2"}]
