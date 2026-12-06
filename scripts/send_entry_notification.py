@@ -28,11 +28,19 @@ def build_message(report: dict[str, Any]) -> str | None:
     opened = report.get("opened_positions") or []
     closed = report.get("closed_positions") or []
     rebalanced = report.get("rebalanced_positions") or []
-    if not opened and not closed and not rebalanced:
+    errors = report.get("strategy_errors") or []
+    rejected = report.get("not_traded_opportunities") or []
+    if not opened and not closed and not rebalanced and not errors and not rejected:
         return None
 
-    strategy = report.get("strategy_id") or report.get("strategy") or "Trading strategy"
+    strategy = report.get("strategy_id") or report.get("strategy") or "Dual-strategy cycle"
     lines = [f"📊 Toobit bot: {strategy} portfolio update"]
+    if rejected:
+        lines.append(f"⚠️ Rejected/untradable opportunities: {len(rejected)}")
+        for item in rejected[:5]:
+            lines.append(f"• {item.get('symbol', '?')} {item.get('side', '')}: {item.get('reason', 'not traded')}")
+    for error in errors[:5]:
+        lines.append(f"🔴 Strategy error: {error}")
     for row in opened:
         lines.append(
             f"🟢 NEW POSITION CONFIRMED: {row['symbol']} | {row.get('side', 'LONG')} | "
