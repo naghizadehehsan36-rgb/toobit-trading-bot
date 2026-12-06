@@ -38,6 +38,8 @@ class StrategyRegistryTests(unittest.TestCase):
         def executor_for(name):
             return {"supertrend_bollinger": supertrend,
                     "ensemble_trend_following": ensemble}[name]
+        client = Mock()
+        client.get_futures_positions.return_value = []
         with patch.dict("os.environ", {"TOOBIT_DUAL_STRATEGY_ENABLED": "true"}, clear=False), \
              patch("toobit.portfolio._shared_risk_assessment", return_value={"entries_allowed": True}), \
              patch("toobit.strategies.registry.get_strategy_executor", side_effect=executor_for):
