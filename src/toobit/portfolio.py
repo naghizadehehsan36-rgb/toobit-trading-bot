@@ -424,6 +424,7 @@ def _run_supertrend_bollinger_cycle(
         result["available_balance_usdt"] = available
         result["gross_exposure_before_usdt"] = gross
         result["gross_exposure_before_multiple"] = gross / equity
+        result["account_total_gross_exposure_before_usdt"] = _gross_exposure(api, positions)
 
         for row in positions:
             key = f"{row['symbol']}|LONG"
@@ -683,7 +684,7 @@ def run_portfolio_cycle(
     ensemble_owner_env = "TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH"
     previous_super_owner_path = os.environ.get(super_owner_env)
     previous_ensemble_owner_path = os.environ.get(ensemble_owner_env)
-    os.environ[super_owner_env] = previous_state_path or STATE_PATH_DEFAULT
+    os.environ[super_owner_env] = previous_state_path or previous_super_owner_path or STATE_PATH_DEFAULT
     os.environ[ensemble_owner_env] = (previous_ensemble_owner_path or
                                       ".state/strategies/ensemble_trend_following.json")
 
