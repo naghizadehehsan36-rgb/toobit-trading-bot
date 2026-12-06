@@ -1,4 +1,4 @@
-"""One-cycle manager for up to five isolated positions with fixed -32% SL / +100% TP."""
+"""One-cycle manager for all exchange-reported isolated positions."""
 from __future__ import annotations
 
 import os
@@ -68,11 +68,6 @@ def manage_position_once(
             raise PositionManagementError("Duplicate exchange position identity; refusing management")
         seen.add(key)
         open_positions.append(row)
-    if len(open_positions) > MAX_MANAGED_POSITIONS:
-        raise PositionManagementError(
-            f"Exchange reports {len(open_positions)} open positions; manager cap is {MAX_MANAGED_POSITIONS}"
-        )
-
     try:
         persisted = load_position_states(state_path)
     except ValueError as exc:
