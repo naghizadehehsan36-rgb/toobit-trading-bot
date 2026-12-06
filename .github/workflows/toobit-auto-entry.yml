@@ -47,6 +47,7 @@ jobs:
       - name: Run signal-to-entry cycle
         env:
           PYTHONPATH: src
+          TOOBIT_STRATEGY_ID: ${{ vars.TOOBIT_STRATEGY_ID }}
           TOOBIT_STRATEGY_STATE_PATH: .state/strategy_state.json
           TOOBIT_POSITION_STATE_PATH: .state/open_position.json
           TOOBIT_AUTO_ENTRY_ENABLED: ${{ vars.TOOBIT_AUTO_ENTRY_ENABLED }}
