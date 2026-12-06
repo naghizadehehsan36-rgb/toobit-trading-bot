@@ -217,7 +217,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
             "POST", "/api/v1/futures/position/trading-stop",
             {
                 "symbol": "BTC-SWAP-USDT", "side": "LONG",
-                "stopLoss": "49000", "slTriggerBy": "MARK_PRICE",
+                "stopLoss": "49000", "slTriggerBy": "MARK_PRICE", "slSize": "0",
             },
             signed=True,
         )

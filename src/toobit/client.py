@@ -354,56 +354,80 @@ class ToobitFuturesClient:
         ):
             raise ValueError("Stop price is on the wrong side of current Mark Price; refusing immediate-trigger risk")
 
-        result = self._request(
-            "POST",
-            "/api/v1/futures/position/trading-stop",
-            {
-                "symbol": symbol,
-                "side": normalized_side,
-                "stopLoss": str(stop_price),
-                "slTriggerBy": "MARK_PRICE",
-            },
-            signed=True,
-        )
-        if not isinstance(result, dict):
-            raise ToobitAPIError("Unexpected trading-stop response")
-        if result.get("symbol") != symbol or result.get("side") != normalized_side:
-            raise ToobitAPIError("Toobit response does not match the requested position")
+        # The trading-stop endpoint applies the stop to the whole position
+        # when slSize=0. A network timeout can occur after Toobit accepted it,
+        # so always reconcile exchange state before deciding the submission failed.
+        submission_error = None
+        result = None
         try:
-            response_stop = Decimal(str(result.get("stopLoss", "")))
+            result = self._request(
+                "POST",
+                "/api/v1/futures/position/trading-stop",
+                {
+                    "symbol": symbol,
+                    "side": normalized_side,
+                    "stopLoss": str(price),
+                    "slTriggerBy": "MARK_PRICE",
+                    "slSize": "0",
+                },
+                signed=True,
+            )
         except Exception as exc:
-            raise ToobitAPIError("Toobit response has no valid stop-loss price") from exc
-        if response_stop != price:
-            raise ToobitAPIError("Toobit response does not confirm the requested stop-loss price")
-        if result.get("slTriggerBy") != "MARK_PRICE":
-            raise ToobitAPIError("Toobit response does not confirm MARK_PRICE stop triggering")
+            submission_error = exc
 
-        # A successful POST is not proof that the stop is active. Read the
-        # exchange's effective TP/SL orders and reconcile status and coverage.
-        open_orders = self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
         verified = []
-        for order in open_orders:
-            if (
-                order.get("symbol") == symbol
-                and order.get("positionSide") == normalized_side
-                and order.get("stopOrderType") == "STOP_LOSS"
-                and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
-                and order.get("status") == "ORDER_NEW"
-                and order.get("triggerBy") == "MARK_PRICE"
-                and Decimal(str(order.get("stopPrice", "0"))) == price
-            ):
-                try:
-                    configured_qty = Decimal(str(order.get("origQty", "0")))
-                except Exception:
-                    continue
-                if configured_qty == 0 or configured_qty >= position_quantity:
-                    verified.append(order)
+        last_read_error = None
+        for attempt in range(5):
+            try:
+                open_orders = self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
+                verified = []
+                for order in open_orders:
+                    if (
+                        order.get("symbol") == symbol
+                        and order.get("positionSide") == normalized_side
+                        and order.get("stopOrderType") == "STOP_LOSS"
+                        and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                        and order.get("status") == "ORDER_NEW"
+                        and order.get("triggerBy") == "MARK_PRICE"
+                        and Decimal(str(order.get("stopPrice", "0"))) == price
+                    ):
+                        try:
+                            configured_qty = Decimal(str(order.get("origQty", "0")))
+                        except Exception:
+                            continue
+                        # Toobit represents a full-position trading-stop with
+                        # origQty=0; otherwise require explicit full coverage.
+                        if configured_qty == 0 or configured_qty >= position_quantity:
+                            verified.append(order)
+                if len(verified) == 1:
+                    break
+            except Exception as exc:
+                last_read_error = exc
+            if attempt < 4:
+                time.sleep(0.2)
+
         if len(verified) != 1:
             raise ToobitAPIError(
-                "Stop POST returned, but exactly one active Mark Price stop covering the full position "
-                "could not be verified in open TP/SL orders"
+                "Stop submission could not be verified as exactly one active, full-position "
+                f"Mark Price stop; submission_error={submission_error}; read_error={last_read_error}"
             )
-        return {"exchangeResponse": result, "verifiedOrder": verified[0], "verified": True}
+        if isinstance(result, dict):
+            if result.get("symbol") != symbol or result.get("side") != normalized_side:
+                raise ToobitAPIError("Toobit trading-stop response identity mismatch")
+            try:
+                response_stop = Decimal(str(result.get("stopLoss", "")))
+            except Exception:
+                response_stop = None
+            if response_stop is not None and response_stop != price:
+                raise ToobitAPIError("Toobit response stop price differs from the verified active stop")
+            if result.get("slTriggerBy") not in (None, "MARK_PRICE"):
+                raise ToobitAPIError("Toobit response does not confirm MARK_PRICE stop triggering")
+        return {
+            "exchangeResponse": result,
+            "verifiedOrder": verified[0],
+            "verified": True,
+            "submissionError": str(submission_error) if submission_error else None,
+        }
 
     def set_position_take_profit(
         self, symbol: str, side: str, take_profit_price: str | int | float,
@@ -1469,6 +1493,29 @@ class ToobitFuturesClient:
             return {"opened": True, "protected": False, "emergencyClosed": True,
                     "close": close_result, "takeProfitError": str(exc)}
 
+        # Protect the live position with its stop first. Do not spend time
+        # submitting a take-profit or performing optional checks until the
+        # exchange confirms an active full-position Mark Price stop.
+        try:
+            stop_result = self.set_position_stop_loss(
+                symbol, normalized_side, stop_price, trigger_by="MARK_PRICE"
+            )
+            if stop_result.get("verified") is not True:
+                raise ToobitAPIError("Exchange did not verify an active full-position Mark Price stop")
+        except Exception as stop_error:
+            try:
+                close_result = self.flash_close_position(symbol, normalized_side)
+                self.cancel_position_exit_orders(symbol, normalized_side)
+            except Exception as close_error:
+                raise ToobitAPIError(
+                    f"CRITICAL: stop-loss could not be verified and emergency close failed; "
+                    f"manual intervention required. stop_error={stop_error}; close_error={close_error}"
+                ) from close_error
+            return {
+                "opened": True, "protected": False, "emergencyClosed": True,
+                "stopLossError": str(stop_error), "close": close_result, "entry": entry_result,
+            }
+
         current_mark = self.get_mark_price(symbol)
         target_already_crossed = (
             current_mark >= target_price if normalized_side == "LONG"
@@ -1480,21 +1527,21 @@ class ToobitFuturesClient:
                 self.cancel_position_exit_orders(symbol, normalized_side)
             except Exception as close_error:
                 raise ToobitAPIError(
-                    f"CRITICAL: +100% ROI take-profit target was already crossed but close/cleanup failed; "
-                    f"manual account reconciliation required: {close_error}"
+                    f"CRITICAL: take-profit target was already crossed after stop protection, "
+                    f"but close/cleanup failed; manual account reconciliation required: {close_error}"
                 ) from close_error
             return {
                 "opened": True, "protected": False, "takeProfitTriggeredImmediately": True,
-                "emergencyClosed": True, "takeProfitPrice": target_price, "close": close_result,
-                "entry": entry_result,
+                "emergencyClosed": True, "takeProfitPrice": target_price,
+                "stopLoss": stop_result, "close": close_result, "entry": entry_result,
             }
 
         try:
-            exits = self.set_position_exit_orders(
-                symbol, normalized_side, stop_price, target_price, trigger_by="MARK_PRICE"
+            take_profit_result = self.set_position_take_profit(
+                symbol, normalized_side, target_price, trigger_by="MARK_PRICE"
             )
-            if exits.get("verified") is not True:
-                raise ToobitAPIError("Exchange-side Mark Price stop-loss and take-profit failed read-back verification")
+            if take_profit_result.get("verified") is not True:
+                raise ToobitAPIError("Exchange did not verify the full-position Mark Price take-profit")
             server_clock = self._request("GET", "/api/v1/time")
             opened_at_ms = int(server_clock["serverTime"])
             position_state = create_position_state(
@@ -1506,16 +1553,19 @@ class ToobitFuturesClient:
             state_path = os.getenv("TOOBIT_POSITION_STATE_PATH", ".state/open_position.json")
             save_position_state(state_path, position_state)
         except Exception as tp_error:
+            # The stop is already confirmed active. Preserve it while attempting
+            # emergency close; never cancel it while any position quantity remains.
             try:
                 close_result = self.flash_close_position(symbol, normalized_side)
                 self.cancel_position_exit_orders(symbol, normalized_side)
             except Exception as close_error:
                 raise ToobitAPIError(
-                    f"CRITICAL: position may have no exit order; TP verification failed and emergency "
-                    f"close/cleanup could not be confirmed. tp_error={tp_error}; close_error={close_error}"
+                    f"CRITICAL: take-profit verification failed; the verified stop remains in place "
+                    f"unless the position is confirmed flat. tp_error={tp_error}; close_error={close_error}"
                 ) from close_error
             return {"opened": True, "protected": False, "emergencyClosed": True,
-                    "close": close_result, "takeProfitError": str(tp_error)}
+                    "close": close_result, "takeProfitError": str(tp_error),
+                    "stopLoss": stop_result}
 
         return {
             "opened": True,
@@ -1531,8 +1581,10 @@ class ToobitFuturesClient:
             "takeProfitROI": Decimal("100"),
             "takeProfitPrice": target_price,
             "takeProfitTrigger": "MARK_PRICE",
-            "exitVerification": exits,
             "stopLossPlaced": True,
+            "takeProfitPlaced": True,
+            "stopLossVerification": stop_result,
+            "takeProfitVerification": take_profit_result,
             "entry": entry_result,
             "entryReconciliationError": str(entry_error) if entry_error else None,
         }

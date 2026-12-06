@@ -256,7 +256,8 @@ class IocOrderClientTests(unittest.TestCase):
             patch.object(self.client, "get_futures_positions", return_value=[position]),
             patch.object(self.client, "get_contract", return_value=self.contract),
             patch.object(self.client, "get_mark_price", return_value=Decimal("100")),
-            patch.object(self.client, "set_position_exit_orders", return_value={"verified": True}) as set_exits,
+            patch.object(self.client, "set_position_stop_loss", return_value={"verified": True}) as set_stop, 
+            patch.object(self.client, "set_position_take_profit", return_value={"verified": True}) as set_tp,
             patch.object(self.client, "_request", return_value={"serverTime": 1700000000000}),
             patch("toobit.client.save_position_state") as save_state,
         ):
@@ -271,9 +272,11 @@ class IocOrderClientTests(unittest.TestCase):
         self.assertEqual(result["takeProfitROI"], Decimal("100"))
         self.assertTrue(result["stopLossPlaced"])
         save_state.assert_called_once()
-        set_exits.assert_called_once_with(
-            "BTC-SWAP-USDT", "LONG", Decimal("96.8"), Decimal("110.0"),
-            trigger_by="MARK_PRICE"
+        set_stop.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("96.8"), trigger_by="MARK_PRICE"
+        )
+        set_tp.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", Decimal("110.0"), trigger_by="MARK_PRICE"
         )
 
     @patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"})
@@ -290,7 +293,7 @@ class IocOrderClientTests(unittest.TestCase):
             patch.object(self.client, "get_futures_positions", return_value=[position]),
             patch.object(self.client, "get_contract", return_value=self.contract),
             patch.object(self.client, "get_mark_price", return_value=Decimal("100")),
-            patch.object(self.client, "set_position_exit_orders", side_effect=RuntimeError("exit pair rejected")),
+            patch.object(self.client, "set_position_stop_loss", side_effect=RuntimeError("stop verification rejected")),
             patch.object(self.client, "cancel_position_exit_orders", return_value={"exit_orders_active": False}),
             patch.object(self.client, "flash_close_position", return_value={"closed": True}) as close,
         ):
