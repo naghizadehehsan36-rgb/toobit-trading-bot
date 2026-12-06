@@ -152,31 +152,100 @@ def manage_position_once(
             order for order in client.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
             if order.get("symbol") == symbol
             and order.get("positionSide") == side
-            and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
             and order.get("status") == "ORDER_NEW"
-            and order.get("triggerBy") == "MARK_PRICE"
+            and order.get("stopOrderType") in {"STOP_LOSS", "TAKE_PROFIT"}
         ]
-        verified = {"STOP_LOSS": [], "TAKE_PROFIT": []}
+
+        # A stop is immutable after its first successful placement. Never
+        # recalculate/replace it on later manager cycles: doing so can create
+        # duplicate stopProfitLoss orders and trigger Toobit's -1209 limit.
+        stop_orders = []
         for order in active_orders:
-            order_type = order.get("stopOrderType")
-            if order_type not in verified:
+            if order.get("stopOrderType") != "STOP_LOSS":
                 continue
+            try:
+                qty = Decimal(str(order.get("origQty", "0")))
+            except Exception:
+                continue
+            if qty == 0 or qty >= quantity:
+                stop_orders.append(order)
+            else:
+                raise PositionManagementError(
+                    f"Existing stop-loss does not cover the full open quantity for {key}; "
+                    "refusing to submit another stop"
+                )
+        if len(stop_orders) > 1:
+            raise PositionManagementError(
+                f"Multiple active full-position stop-loss orders exist for {key}; "
+                "refusing to submit another order or alter existing stops"
+            )
+        if stop_orders:
+            stop_order = stop_orders[0]
+            if (stop_order.get("stopType", "FIXED_STOP") != "FIXED_STOP"
+                    or stop_order.get("triggerBy") != "MARK_PRICE"):
+                raise PositionManagementError(
+                    f"Existing stop-loss is not a fixed MARK_PRICE order for {key}; "
+                    "refusing to replace or duplicate it"
+                )
+            stop_price = Decimal(str(stop_order.get("stopPrice", "0")))
+            if not stop_price.is_finite() or stop_price <= 0:
+                raise PositionManagementError(f"Existing stop-loss price is invalid for {key}")
+            stop_created = False
+        else:
+            stop_result = client.set_position_stop_loss(
+                symbol, side, stop_price, trigger_by="MARK_PRICE"
+            )
+            if stop_result.get("verified") is not True:
+                raise PositionManagementError(f"Exchange stop-loss verification failed for {key}")
+            verified_stop = stop_result.get("verifiedOrder", {})
+            stop_price = Decimal(str(verified_stop.get("stopPrice", stop_price)))
+            stop_created = True
+
+        # Take-profit is reconciled independently. Never use the paired
+        # trading-stop endpoint here because that would resubmit/reset the
+        # already-established stop-loss while only the TP needs attention.
+        target_orders = []
+        any_target_orders = []
+        for order in active_orders:
+            if order.get("stopOrderType") != "TAKE_PROFIT":
+                continue
+            any_target_orders.append(order)
             try:
                 price = Decimal(str(order.get("stopPrice", "0")))
                 qty = Decimal(str(order.get("origQty", "0")))
             except Exception:
                 continue
-            expected = stop_price if order_type == "STOP_LOSS" else target_price
-            if price == expected and (qty == 0 or qty >= quantity):
-                verified[order_type].append(order)
-
-        exits_updated = len(verified["STOP_LOSS"]) != 1 or len(verified["TAKE_PROFIT"]) != 1
-        if exits_updated:
-            exit_result = client.set_position_exit_orders(
-                symbol, side, stop_price, target_price, trigger_by="MARK_PRICE"
+            if qty != 0 and qty < quantity:
+                raise PositionManagementError(
+                    f"Existing take-profit does not cover the full open quantity for {key}; "
+                    "refusing to submit another target"
+                )
+            if (price == target_price and (qty == 0 or qty >= quantity)
+                    and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                    and order.get("triggerBy") == "MARK_PRICE"):
+                target_orders.append(order)
+        if len(target_orders) > 1:
+            raise PositionManagementError(
+                f"Multiple matching active take-profit orders exist for {key}; "
+                "refusing to create another"
             )
-            if exit_result.get("verified") is not True:
-                raise PositionManagementError(f"Exchange exit verification failed for {key}")
+        if target_orders:
+            target_verified = True
+            target_created = False
+        elif any_target_orders:
+            raise PositionManagementError(
+                f"An active take-profit exists at an unexpected price/quantity for {key}; "
+                "refusing to duplicate or replace it automatically"
+            )
+        else:
+            target_result = client.set_position_take_profit(
+                symbol, side, target_price, trigger_by="MARK_PRICE"
+            )
+            if target_result.get("verified") is not True:
+                raise PositionManagementError(f"Exchange take-profit verification failed for {key}")
+            target_verified = True
+            target_created = True
+        exits_updated = stop_created or target_created
 
         state = dict(working[key])
         state["quantity_contracts"] = format(quantity, "f")
@@ -193,9 +262,10 @@ def manage_position_once(
             "stop_loss_roi_percent": DEFAULT_STOP_LOSS_ROI_PERCENT,
             "stop_loss_price": stop_price,
             "stop_loss_active": True,
+            "stop_loss_created": stop_created,
             "take_profit_roi_percent": DEFAULT_TAKE_PROFIT_ROI_PERCENT,
             "take_profit_price": target_price,
-            "take_profit_verified": True,
+            "take_profit_verified": target_verified,
             "exits_updated": exits_updated,
             "position_open": True,
         })
