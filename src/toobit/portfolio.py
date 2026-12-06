@@ -1,0 +1,479 @@
+"""Live portfolio reconciliation for the daily Supertrend + Bollinger strategy.
+
+The strategy is long-only, 1x, max 20% notional per asset, and max 1x
+account-wide gross exposure. There are no fixed TP/SL orders: exits are
+submitted when the completed daily signal becomes false.
+"""
+from __future__ import annotations
+
+import os
+import time
+from decimal import Decimal, ROUND_DOWN
+from pathlib import Path
+from typing import Any
+
+from .client import ToobitFuturesClient
+from .daily_risk import (
+    DEFAULT_DAILY_LOSS_LIMIT, daily_loss_limit_hit, daily_net_pnl,
+    new_daily_state, update_daily_snapshot, utc_day_key,
+)
+from .scan import run_scan
+from .sizing import contract_quantity_rules
+from .strategy_state import load_strategy_state, save_strategy_state
+
+D = Decimal
+MAX_ASSET_WEIGHT = D("0.20")
+MAX_GROSS_LEVERAGE = D("1.0")
+REBALANCE_BUFFER = D("0.20")
+BACKTEST_SLIPPAGE = D("0.00045")
+STATE_PATH_DEFAULT = ".state/strategy_state.json"
+
+
+def _d(value: Any, field: str) -> Decimal:
+    try:
+        result = D(str(value))
+    except Exception as exc:
+        raise ValueError(f"invalid {field}") from exc
+    if not result.is_finite():
+        raise ValueError(f"non-finite {field}")
+    return result
+
+
+def _open_positions(client: Any) -> list[dict[str, Any]]:
+    rows = client.get_futures_positions()
+    if not isinstance(rows, list):
+        raise ValueError("positions response is not a list")
+    result = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("malformed position row")
+        qty = abs(_d(row.get("position", "0"), "position quantity"))
+        if qty == 0:
+            continue
+        key = (str(row.get("symbol", "")), str(row.get("side", "")).upper())
+        if not key[0] or key[1] not in {"LONG", "SHORT"} or key in seen:
+            raise ValueError("invalid or duplicate open position identity")
+        seen.add(key)
+        result.append(row)
+    return result
+
+
+def _account_metrics(client: Any, positions: list[dict[str, Any]]) -> tuple[Decimal, Decimal]:
+    balances = client.get_futures_balance()
+    usdt = [row for row in balances if isinstance(row, dict) and row.get("coin") == "USDT"]
+    if len(usdt) != 1 or "availableBalance" not in usdt[0]:
+        raise ValueError("USDT futures balance is missing or ambiguous")
+    available = _d(usdt[0]["availableBalance"], "available USDT balance")
+    if available < 0:
+        raise ValueError("available USDT balance cannot be negative")
+    equity = None
+    for field in ("equity", "accountEquity", "totalEquity", "balance", "walletBalance"):
+        if usdt[0].get(field) is not None:
+            equity = _d(usdt[0][field], field)
+            if equity > 0:
+                break
+            equity = None
+    if equity is None:
+        used_margin = D("0")
+        unrealized = D("0")
+        for row in positions:
+            if row.get("margin") is None or row.get("unrealizedPnL") is None:
+                raise ValueError("balance response lacks equity and position margin/PnL fallback fields")
+            used_margin += abs(_d(row["margin"], "position margin"))
+            unrealized += _d(row["unrealizedPnL"], "unrealized PnL")
+        equity = available + used_margin + unrealized
+    if not equity.is_finite() or equity <= 0:
+        raise ValueError("account equity must be positive")
+    return equity, available
+
+
+def _position_notional(client: Any, row: dict[str, Any]) -> Decimal:
+    value = row.get("positionValue")
+    if value is not None:
+        notional = abs(_d(value, "position value"))
+        if notional > 0:
+            return notional
+    symbol = str(row["symbol"])
+    contract = client.get_contract(symbol)
+    mark = _d(client.get_mark_price(symbol), "mark price")
+    quantity = abs(_d(row["position"], "position quantity"))
+    multiplier = _d(contract["contractMultiplier"], "contract multiplier")
+    return quantity * multiplier * mark
+
+
+def _gross_exposure(client: Any, positions: list[dict[str, Any]]) -> Decimal:
+    return sum((_position_notional(client, row) for row in positions), D("0"))
+
+
+def _ensure_isolated_1x(client: Any, symbol: str) -> dict[str, Any]:
+    account = client.get_account_leverage(symbol)
+    if account.get("marginType") != "ISOLATED":
+        client.ensure_isolated_margin(symbol)
+        account = client.get_account_leverage(symbol)
+    if account.get("marginType") != "ISOLATED":
+        raise RuntimeError(f"{symbol} isolated margin could not be verified")
+    leverage = int(account.get("leverage", 0))
+    if leverage != 1:
+        client._assert_no_open_contract_activity(symbol)
+        client.set_leverage(symbol, 1)
+        account = client.get_account_leverage(symbol)
+    if account.get("marginType") != "ISOLATED" or int(account.get("leverage", 0)) != 1:
+        raise RuntimeError(f"{symbol} 1x isolated leverage could not be verified")
+    return account
+
+
+def _quantity_for_notional(client: Any, symbol: str, notional: Decimal, price: Decimal) -> Decimal:
+    contract = client.get_contract(symbol)
+    minimum, step = contract_quantity_rules(contract)
+    multiplier = _d(contract["contractMultiplier"], "contract multiplier")
+    raw = notional / (price * multiplier)
+    quantity = (raw / step).to_integral_value(rounding=ROUND_DOWN) * step
+    if quantity < minimum:
+        raise ValueError(
+            f"target notional {notional} is below {symbol} exchange minimum quantity/notional"
+        )
+    return quantity
+
+
+def _find_position(positions: list[dict[str, Any]], symbol: str) -> dict[str, Any] | None:
+    matches = [row for row in positions if row.get("symbol") == symbol]
+    if len(matches) > 1:
+        raise ValueError(f"multiple open position sides found for {symbol}; portfolio is ambiguous")
+    return matches[0] if matches else None
+
+
+def _persist_open_position(client: Any, state: dict[str, Any], symbol: str) -> dict[str, Any]:
+    rows = _open_positions(client)
+    matching = [row for row in rows if row.get("symbol") == symbol and row.get("side") == "LONG"]
+    if len(matching) != 1:
+        raise RuntimeError(
+            f"IOC fill may exist for {symbol}, but exactly one LONG position could not be reconciled; do not retry"
+        )
+    row = matching[0]
+    qty = abs(_d(row["position"], "filled position quantity"))
+    entry = _d(row["avgPrice"], "average entry price")
+    if qty <= 0 or entry <= 0:
+        raise RuntimeError(f"invalid reconciled position values for {symbol}")
+    key = f"{symbol}|LONG"
+    previous = state["positions"].get(key, {})
+    state["positions"][key] = {
+        "symbol": symbol,
+        "side": "LONG",
+        "quantity_contracts": format(qty, "f"),
+        "entry_price": format(entry, "f"),
+        "opened_at_ms": int(previous.get("opened_at_ms") or time.time() * 1000),
+    }
+    save_strategy_state(os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT), state)
+    return row
+
+
+def _submit_strategy_order(
+    client: Any, state: dict[str, Any], symbol: str, notional: Decimal,
+    *, is_add: bool = False,
+) -> dict[str, Any]:
+    if notional <= 0:
+        raise ValueError("strategy order notional must be positive")
+    rows = _open_positions(client)
+    existing = _find_position(rows, symbol)
+    if existing is not None and existing.get("side") != "LONG":
+        raise RuntimeError(f"cannot add a LONG strategy order while {symbol} has an opposite-side position")
+    if existing is None:
+        _ensure_isolated_1x(client, symbol)
+    else:
+        leverage = _d(existing.get("positionValue", "0"), "position value") / _d(existing.get("margin", "0"), "position margin")
+        if leverage > D("1.02"):
+            raise RuntimeError(f"{symbol} existing strategy position is not 1x; it must be closed before adding")
+    mark = _d(client.get_mark_price(symbol), "mark price")
+    quantity = _quantity_for_notional(client, symbol, notional, mark)
+    order = client.place_ioc_limit_order(
+        symbol=symbol,
+        side="LONG",
+        quantity_contracts=quantity,
+        planned_total_risk_usdt=None,
+        allow_live_order=True,
+        max_slippage=BACKTEST_SLIPPAGE,
+    )
+    executed = _d(order.get("executedQuantity", "0"), "executed IOC quantity")
+    if executed > 0:
+        row = _persist_open_position(client, state, symbol)
+        return {
+            "symbol": symbol, "action": "ADD" if is_add else "ENTRY",
+            "requested_notional_usdt": notional,
+            "executed_quantity": executed,
+            "average_entry_price": _d(order.get("averageFillPrice"), "average fill price"),
+            "position_quantity": _d(row["position"], "position quantity"),
+            "position_entry_price": _d(row["avgPrice"], "position average entry"),
+            "order_status": order.get("status"),
+        }
+    return {
+        "symbol": symbol, "action": "NOT_FILLED",
+        "requested_notional_usdt": notional,
+        "executed_quantity": D("0"),
+        "order_status": order.get("status"),
+    }
+
+
+def _close_strategy_position(client: Any, state: dict[str, Any], symbol: str) -> dict[str, Any]:
+    rows = _open_positions(client)
+    row = _find_position(rows, symbol)
+    if row is None:
+        state["positions"].pop(f"{symbol}|LONG", None)
+        save_strategy_state(os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT), state)
+        return {"symbol": symbol, "closed": True, "already_flat": True}
+    if row.get("side") != "LONG":
+        raise RuntimeError(f"strategy-managed position {symbol} is not LONG")
+    close = client.flash_close_position(symbol, "LONG")
+    if close.get("closed") is not True:
+        raise RuntimeError(f"exchange did not confirm strategy exit for {symbol}")
+    # Remove legacy protective orders only after exchange-confirmed flat state.
+    client.cancel_position_exit_orders(symbol, "LONG")
+    state["positions"].pop(f"{symbol}|LONG", None)
+    save_strategy_state(os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT), state)
+    return {"symbol": symbol, "closed": True, "exchange_result": close}
+
+
+def _daily_loss_locked(client: Any, now_ms: int) -> tuple[bool, Decimal]:
+    snapshot = client.get_daily_risk_snapshot(timestamp_ms=now_ms)
+    daily = update_daily_snapshot(new_daily_state(utc_day_key(now_ms)), **snapshot)
+    pnl = daily_net_pnl(daily)
+    return daily_loss_limit_hit(daily, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT), pnl
+
+
+def run_portfolio_cycle(
+    client: ToobitFuturesClient | None = None,
+    *,
+    allow_entries: bool = True,
+    allow_exits: bool = True,
+) -> dict[str, Any]:
+    """Reconcile the entire backtested long-only portfolio against the latest daily close."""
+    api = client or ToobitFuturesClient()
+    scan = run_scan(api)
+    session_end = int(scan["daily_session_end_ms"])
+    state_path = os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT)
+    state = load_strategy_state(state_path)
+    signals = {row["symbol"]: row for row in scan["all_symbol_signals"]}
+    active_symbols = {row["symbol"] for row in scan["all_signal_candidates"]}
+    result: dict[str, Any] = {
+        "mode": "STRATEGY_SCAN_COMPLETE",
+        "strategy": scan["strategy"],
+        "daily_session_end_ms": session_end,
+        "analyzed_contracts": scan["analyzed_contracts"],
+        "active_long_symbols": sorted(active_symbols),
+        "active_long_count": len(active_symbols),
+        "opened_positions": [],
+        "closed_positions": [],
+        "rebalanced_positions": [],
+        "not_traded_opportunities": [],
+        "external_positions": [],
+        "entry_orders_sent": 0,
+        "last_processed_session_ms": state["last_processed_session_ms"],
+        "strategy_state_path": state_path,
+        "portfolio_rules": scan["strategy_rules"]["portfolio"],
+    }
+
+    live = os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() == "true"
+    if not live:
+        result["mode"] = "PREVIEW_ONLY"
+        result["reason"] = "Live trading gate is closed; no exchange mutations were attempted"
+        return result
+
+    # Exit checks always run before considering new entries. Only positions
+    # explicitly recorded in strategy_state.json are bot-managed by this strategy.
+    positions = _open_positions(api)
+    for symbol in list(state["positions"]):
+        signal = signals.get(symbol)
+        position = _find_position(positions, symbol)
+        if position is None:
+            state["positions"].pop(f"{symbol}|LONG", None)
+            save_strategy_state(state_path, state)
+            continue
+        if not allow_exits:
+            continue
+        if position.get("side") != "LONG" or signal is None or not signal["long_signal"]:
+            closed = _close_strategy_position(api, state, symbol)
+            result["closed_positions"].append({
+                **closed,
+                "exit_reason": "daily Supertrend/Bollinger entry condition no longer holds",
+            })
+            positions = _open_positions(api)
+
+    # A position-manager-only run never opens or rebalances. It only enforces
+    # signal exits and returns after the reconciliation above.
+    if not allow_entries:
+        result["mode"] = "STRATEGY_EXIT_RECONCILIATION"
+        result["open_position_count"] = len(_open_positions(api))
+        result["strategy_managed_position_count"] = len(state["positions"])
+        return result
+
+    auto_entry = os.getenv("TOOBIT_AUTO_ENTRY_ENABLED", "").lower() == "true"
+    if not auto_entry:
+        result["mode"] = "PREVIEW_ONLY"
+        result["reason"] = "TOOBIT_AUTO_ENTRY_ENABLED is false; new entries/rebalances are disabled"
+        result["open_position_count"] = len(_open_positions(api))
+        return result
+
+    if session_end <= int(state["last_processed_session_ms"]):
+        result["mode"] = "NO_NEW_DAILY_SESSION"
+        result["reason"] = "The latest completed daily session has already been processed"
+        result["open_position_count"] = len(_open_positions(api))
+        return result
+
+    now_ms = int(time.time() * 1000)
+    try:
+        daily_locked, daily_pnl = _daily_loss_locked(api, now_ms)
+        result["daily_net_pnl_usdt"] = daily_pnl
+        result["daily_loss_limit_usdt"] = DEFAULT_DAILY_LOSS_LIMIT
+        result["daily_loss_locked"] = daily_locked
+    except Exception as exc:
+        daily_locked = True
+        result["daily_loss_locked"] = True
+        result["daily_risk_error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
+
+    if daily_locked:
+        result["not_traded_opportunities"].extend({
+            "symbol": symbol, "reason": "Daily loss limit or daily risk data check blocks new risk"
+        } for symbol in sorted(active_symbols))
+
+    if not daily_locked:
+        # Count every account position toward the gross 1x ceiling, including
+        # manual/unmanaged positions. Never take over an untracked position.
+        positions = _open_positions(api)
+        equity, available = _account_metrics(api, positions)
+        gross = _gross_exposure(api, positions)
+        result["account_equity_usdt"] = equity
+        result["available_balance_usdt"] = available
+        result["gross_exposure_before_usdt"] = gross
+        result["gross_exposure_before_multiple"] = gross / equity
+
+        for row in positions:
+            key = f"{row['symbol']}|LONG"
+            if key not in state["positions"]:
+                result["external_positions"].append({
+                    "symbol": row["symbol"], "side": row["side"],
+                    "notional_usdt": _position_notional(api, row),
+                    "reason": "Untracked position is included in gross exposure but will not be modified",
+                })
+
+        target_weight = min(MAX_ASSET_WEIGHT, D("1") / D(len(active_symbols))) if active_symbols else D("0")
+        result["target_weight_per_active_symbol"] = target_weight
+
+        for symbol in sorted(active_symbols):
+            positions = _open_positions(api)
+            current = _find_position(positions, symbol)
+            key = f"{symbol}|LONG"
+            managed = key in state["positions"]
+            if current is not None and not managed:
+                result["not_traded_opportunities"].append({
+                    "symbol": symbol, "reason": "An untracked/manual position already exists; no duplicate exposure opened",
+                })
+                continue
+
+            if current is not None and current.get("side") != "LONG":
+                if managed:
+                    closed = _close_strategy_position(api, state, symbol)
+                    result["closed_positions"].append({
+                        **closed, "exit_reason": "strategy is long-only; opposite-side position closed",
+                    })
+                else:
+                    result["not_traded_opportunities"].append({
+                        "symbol": symbol, "reason": "Opposite-side external position prevents strategy entry",
+                    })
+                    continue
+                current = None
+
+            equity, available = _account_metrics(api, positions)
+            gross = _gross_exposure(api, positions)
+            target_notional = equity * target_weight
+            if current is not None:
+                current_notional = _position_notional(api, current)
+                current_weight = current_notional / equity
+                if current_weight > target_weight * (D("1") + REBALANCE_BUFFER):
+                    # The research replay moves an overweight name to the lower
+                    # 20% buffer edge. Close/reopen is used because Toobit's
+                    # verified bot API does not expose a safe partial-reduce helper.
+                    _close_strategy_position(api, state, symbol)
+                    positions = _open_positions(api)
+                    equity, available = _account_metrics(api, positions)
+                    gross = _gross_exposure(api, positions)
+                    reduced_target = min(MAX_ASSET_WEIGHT, target_weight * (D("1") - REBALANCE_BUFFER)) * equity
+                    desired = min(reduced_target, max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
+                                   available * D("0.95"))
+                    if desired > 0:
+                        opened = _submit_strategy_order(api, state, symbol, desired)
+                        if opened["executed_quantity"] > 0:
+                            result["rebalanced_positions"].append(opened)
+                            result["entry_orders_sent"] += 1
+                        else:
+                            result["not_traded_opportunities"].append({
+                                "symbol": symbol, "reason": "IOC rebalance order was not filled",
+                            })
+                    else:
+                        result["not_traded_opportunities"].append({
+                            "symbol": symbol, "reason": "No remaining 1x gross/available-margin capacity after reducing position",
+                        })
+                elif current_weight < target_weight * (D("1") - REBALANCE_BUFFER):
+                    increased_target = min(MAX_ASSET_WEIGHT, target_weight * (D("1") + REBALANCE_BUFFER)) * equity
+                    delta = min(
+                        max(D("0"), increased_target - current_notional),
+                        max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
+                        available * D("0.95"),
+                    )
+                    if delta > 0:
+                        added = _submit_strategy_order(api, state, symbol, delta, is_add=True)
+                        if added["executed_quantity"] > 0:
+                            result["rebalanced_positions"].append(added)
+                            result["entry_orders_sent"] += 1
+                        else:
+                            result["not_traded_opportunities"].append({
+                                "symbol": symbol, "reason": "IOC add/rebalance order was not filled",
+                            })
+                continue
+
+            # New position: target the exact equal-weight portfolio allocation,
+            # capped by 20% per coin, remaining gross exposure, and free margin.
+            notional = min(
+                target_notional,
+                max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
+                available * D("0.95"),
+            )
+            if notional <= 0:
+                result["not_traded_opportunities"].append({
+                    "symbol": symbol, "reason": "No remaining account-wide 1x gross exposure or available margin",
+                })
+                continue
+            try:
+                opened = _submit_strategy_order(api, state, symbol, notional)
+                if opened["executed_quantity"] > 0:
+                    result["opened_positions"].append(opened)
+                    result["entry_orders_sent"] += 1
+                else:
+                    result["not_traded_opportunities"].append({
+                        "symbol": symbol, "reason": "IOC entry was not filled",
+                    })
+            except Exception as exc:
+                result["not_traded_opportunities"].append({
+                    "symbol": symbol,
+                    "reason": f"{type(exc).__name__}: {str(exc)[:180]}",
+                })
+                # A failed/ambiguous order ends the cycle: never continue opening
+                # more symbols when account state may be uncertain.
+                result["mode"] = "STRATEGY_EXECUTION_HALTED"
+                result["fatal_error"] = f"Execution halted after {symbol}: {type(exc).__name__}: {str(exc)[:180]}"
+                save_strategy_state(state_path, state)
+                return result
+
+    state["last_processed_session_ms"] = session_end
+    save_strategy_state(state_path, state)
+    result["last_processed_session_ms"] = session_end
+    result["open_position_count"] = len(_open_positions(api))
+    result["strategy_managed_position_count"] = len(state["positions"])
+    result["gross_exposure_after_usdt"] = _gross_exposure(api, _open_positions(api))
+    result["gross_exposure_after_multiple"] = (
+        result["gross_exposure_after_usdt"] / result.get("account_equity_usdt", D("1"))
+        if result.get("account_equity_usdt") else None
+    )
+    result["mode"] = result.get("mode") or "STRATEGY_PORTFOLIO_RECONCILED"
+    if result["mode"] == "STRATEGY_SCAN_COMPLETE":
+        result["mode"] = "STRATEGY_PORTFOLIO_RECONCILED"
+    return result
