@@ -89,6 +89,49 @@ class PositionManagerTests(unittest.TestCase):
         self.client.set_position_take_profit.assert_not_called()
         self.assertTrue(result["managed_positions"][0]["stop_loss_active"])
 
+    def test_existing_take_profit_at_different_price_is_preserved(self):
+        self._seed_state()
+        self.client.get_open_algo_orders.return_value = [
+            {
+                "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+                "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+                "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+                "stopPrice": "96.8", "origQty": "0",
+            },
+            {
+                "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+                "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
+                "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+                "stopPrice": "108.0", "origQty": "1",
+            },
+        ]
+        result = manage_position_once(
+            self.client, position_state_path=self.position_path,
+            daily_state_path=self.daily_path, timestamp_ms=1800000000000,
+        )
+        managed = result["managed_positions"][0]
+        self.assertEqual(managed["take_profit_price"], Decimal("108.0"))
+        self.assertEqual(managed["take_profit_roi_percent"], Decimal("80.0"))
+        self.assertTrue(managed["take_profit_verified"])
+        self.assertFalse(managed["exits_updated"])
+        self.client.set_position_stop_loss.assert_not_called()
+        self.client.set_position_take_profit.assert_not_called()
+
+    def test_partial_existing_take_profit_fails_closed_without_replacement(self):
+        self._seed_state()
+        self.client.get_open_algo_orders.return_value = [{
+            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
+            "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW", "triggerBy": "MARK_PRICE",
+            "stopPrice": "108.0", "origQty": "0.5",
+        }]
+        with self.assertRaisesRegex(PositionManagementError, "does not cover the full open quantity"):
+            manage_position_once(
+                self.client, position_state_path=self.position_path,
+                daily_state_path=self.daily_path, timestamp_ms=1800000000000,
+            )
+        self.client.set_position_take_profit.assert_not_called()
+
     def test_untracked_position_is_reported_and_left_untouched(self):
         result = manage_position_once(
             self.client, position_state_path=self.position_path,
