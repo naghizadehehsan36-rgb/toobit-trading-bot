@@ -613,7 +613,31 @@ def run_portfolio_cycle(
 
     api = client or ToobitFuturesClient()
     load_builtin_strategies()
-    selected_ids = (strategy_id,) if strategy_id else STRATEGY_ORDER
+    dual_enabled = strategy_id is None and os.getenv("TOOBIT_DUAL_STRATEGY_ENABLED", "").lower() == "true"
+    if not dual_enabled:
+        # Backward-compatible single-strategy path for tests and controlled maintenance.
+        selected = (strategy_id or os.getenv("TOOBIT_STRATEGY_ID") or "supertrend_bollinger").strip()
+        executor = get_strategy_executor(selected)
+        state_env = "TOOBIT_STRATEGY_STATE_PATH"
+        previous_state_path = os.environ.get(state_env)
+        if selected == "supertrend_bollinger":
+            selected_path = previous_state_path or STATE_PATH_DEFAULT
+        else:
+            selected_path = (os.getenv(f"TOOBIT_{selected.upper()}_STATE_PATH")
+                             or f".state/strategies/{selected}.json")
+        os.environ[state_env] = selected_path
+        try:
+            result = executor(api, allow_entries=allow_entries, allow_exits=allow_exits)
+        finally:
+            if previous_state_path is None:
+                os.environ.pop(state_env, None)
+            else:
+                os.environ[state_env] = previous_state_path
+        result.setdefault("strategy_id", selected)
+        result.setdefault("strategy_state_path", selected_path)
+        return result
+
+    selected_ids = STRATEGY_ORDER
     combined: dict[str, Any] = {
         "mode": "DUAL_STRATEGY_CYCLE_COMPLETE",
         "strategies": [],
