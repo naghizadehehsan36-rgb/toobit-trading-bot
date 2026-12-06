@@ -1,4 +1,4 @@
-"""Run one daily Supertrend + Bollinger portfolio reconciliation cycle."""
+"""Run both independent daily strategy engines under the shared account risk controller."""
 from __future__ import annotations
 
 import json

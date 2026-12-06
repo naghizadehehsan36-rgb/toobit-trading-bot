@@ -28,23 +28,31 @@ def build_message(report: dict[str, Any]) -> str | None:
     opened = report.get("opened_positions") or []
     closed = report.get("closed_positions") or []
     rebalanced = report.get("rebalanced_positions") or []
-    if not opened and not closed and not rebalanced:
+    errors = report.get("strategy_errors") or []
+    rejected = report.get("not_traded_opportunities") or []
+    if not opened and not closed and not rebalanced and not errors and not rejected:
         return None
 
-    strategy = report.get("strategy_id") or report.get("strategy") or "Trading strategy"
+    strategy = report.get("strategy_id") or report.get("strategy") or "Dual-strategy cycle"
     lines = [f"📊 Toobit bot: {strategy} portfolio update"]
+    if rejected:
+        lines.append(f"⚠️ Rejected/untradable opportunities: {len(rejected)}")
+        for item in rejected[:5]:
+            lines.append(f"• {item.get('symbol', '?')} {item.get('side', '')}: {item.get('reason', 'not traded')}")
+    for error in errors[:5]:
+        lines.append(f"🔴 Strategy error: {error}")
     for row in opened:
         lines.append(
-            f"🟢 NEW POSITION CONFIRMED: {row['symbol']} | LONG | "
-            f"filled qty {row['executed_quantity']} | average price {row['average_entry_price']} | 1x isolated"
+            f"🟢 NEW POSITION CONFIRMED: {row['symbol']} | {row.get('side', 'LONG')} | "
+            f"filled qty {row['executed_quantity']} | average price {row['average_entry_price']} | 1x isolated | strategy {row.get('strategy_id', strategy)}"
         )
     for row in rebalanced:
         lines.append(
-            f"🔄 Position adjusted: {row['symbol']} | {row['action']} "
+            f"🔄 Position adjusted: {row['symbol']} | {row.get('side', 'LONG')} | {row['action']} | strategy {row.get('strategy_id', strategy)} "
             f"| filled qty {row['executed_quantity']} | 1x isolated"
         )
     for row in closed:
-        lines.append(f"⚫ Position closed: {row['symbol']} | daily strategy exit signal")
+        lines.append(f"⚫ Position closed: {row['symbol']} | {row.get('side', 'LONG')} | strategy {row.get('strategy_id', strategy)} | {row.get('exit_reason', 'signal exit')}")
     return "\\n".join(lines)
 
 
