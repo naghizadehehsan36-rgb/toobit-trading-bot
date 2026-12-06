@@ -6,8 +6,11 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from toobit.strategy_state import empty_state as empty_supertrend_state, save_strategy_state
+from toobit.ensemble_state import empty_state as empty_ensemble_state, save_state as save_ensemble_state
+
 from toobit.portfolio import (
-    _account_metrics, _gross_exposure, _quantity_for_notional,
+    _account_metrics, _gross_exposure, _bot_gross_exposure, _shared_risk_assessment, _quantity_for_notional,
     run_portfolio_cycle,
 )
 
@@ -212,6 +215,64 @@ class SupertrendPortfolioCycleTests(unittest.TestCase):
             {"symbol": "ETH-SWAP-USDT", "position": "2", "positionValue": "200"},
         ]
         self.assertEqual(_gross_exposure(client, positions), Decimal("300"))
+
+    def test_bot_gross_exposure_ignores_manual_positions_but_counts_both_strategy_owners(self):
+        super_path = str(Path(self.tmp.name) / "supertrend.json")
+        ensemble_path = str(Path(self.tmp.name) / "ensemble.json")
+        super_state = empty_supertrend_state()
+        super_state["positions"] = {"ETH-SWAP-USDT|LONG": {
+            "symbol": "ETH-SWAP-USDT", "side": "LONG", "quantity_contracts": "1",
+            "entry_price": "100", "opened_at_ms": 1,
+        }}
+        ensemble_state = empty_ensemble_state()
+        ensemble_state["positions"] = {"SOL-SWAP-USDT|SHORT": {
+            "symbol": "SOL-SWAP-USDT", "side": "SHORT", "quantity_contracts": "2",
+            "entry_price": "100",
+        }}
+        save_strategy_state(super_path, super_state)
+        save_ensemble_state(ensemble_path, ensemble_state)
+        positions = [
+            {"symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1", "positionValue": "900"},
+            {"symbol": "ETH-SWAP-USDT", "side": "LONG", "position": "1", "positionValue": "100"},
+            {"symbol": "SOL-SWAP-USDT", "side": "SHORT", "position": "2", "positionValue": "200"},
+        ]
+        client = Mock()
+        with patch.dict(os.environ, {
+            "TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH": super_path,
+            "TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH": ensemble_path,
+        }, clear=False):
+            self.assertEqual(_bot_gross_exposure(client, positions), Decimal("300"))
+
+    def test_shared_risk_capacity_is_not_consumed_by_manual_position(self):
+        super_path = str(Path(self.tmp.name) / "supertrend.json")
+        ensemble_path = str(Path(self.tmp.name) / "ensemble.json")
+        super_state = empty_supertrend_state()
+        super_state["positions"] = {"ETH-SWAP-USDT|LONG": {
+            "symbol": "ETH-SWAP-USDT", "side": "LONG", "quantity_contracts": "1",
+            "entry_price": "100", "opened_at_ms": 1,
+        }}
+        save_strategy_state(super_path, super_state)
+        save_ensemble_state(ensemble_path, empty_ensemble_state())
+        client = Mock()
+        client.get_futures_positions.return_value = [
+            {"symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1", "positionValue": "900"},
+            {"symbol": "ETH-SWAP-USDT", "side": "LONG", "position": "1", "positionValue": "100"},
+        ]
+        client.get_futures_balance.return_value = [{"coin": "USDT", "equity": "1000", "availableBalance": "400"}]
+        client.get_daily_risk_snapshot.return_value = {
+            "realized_pnl_usdt": Decimal("0"), "unrealized_pnl_usdt": Decimal("0"),
+            "fees_usdt": Decimal("0"), "funding_paid_usdt": Decimal("0"),
+        }
+        with patch.dict(os.environ, {
+            "TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH": super_path,
+            "TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH": ensemble_path,
+        }, clear=False):
+            risk = _shared_risk_assessment(client)
+        self.assertEqual(risk["gross_exposure_usdt"], Decimal("100"))
+        self.assertEqual(risk["account_total_gross_exposure_usdt"], Decimal("1000"))
+        self.assertEqual(risk["gross_capacity_usdt"], Decimal("900"))
+        self.assertEqual(risk["manual_or_untracked_position_count"], 1)
+        self.assertTrue(risk["new_risk_capacity_available"])
 
     def test_quantity_is_rounded_down_to_exchange_step(self):
         client = Mock()

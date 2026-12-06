@@ -7,7 +7,7 @@ from typing import Any
 from .client import ToobitFuturesClient
 from .market_data import ToobitMarketData
 from .portfolio import (
-    _open_positions, _find_position, _account_metrics, _gross_exposure,
+    _open_positions, _find_position, _account_metrics, _gross_exposure, _bot_gross_exposure,
     _position_notional, _quantity_for_notional, _ensure_isolated_1x,
     _daily_loss_locked, MAX_GROSS_LEVERAGE,
 )
@@ -218,11 +218,11 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
     else:
         positions=_open_positions(api)
         equity,available=_account_metrics(api,positions)
-        gross=_gross_exposure(api,positions)
+        gross=_bot_gross_exposure(api,positions,ensemble_state=state)
         result["account_equity_usdt"]=equity
-        # The same account-wide 1x ceiling applies across both strategies and
-        # manual positions. Reduce only Ensemble-owned exposure when drift has
-        # pushed total gross above equity; never touch another owner's position.
+        # The same bot-owned 1x allocation applies across both strategies, not manual
+        # positions. Reduce only Ensemble-owned exposure when bot gross drifts
+        # above equity; never touch another owner's position.
         if gross>equity:
             owned_rows=[p for p in positions if f"{p['symbol']}|{p['side']}" in state["positions"]]
             owned_rows.sort(key=lambda p:_position_notional(api,p),reverse=True)
@@ -233,10 +233,10 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
                 state["positions"].pop(f"{owned_symbol}|{owned_side}",None)
                 save_state(path,state)
                 result["closed_positions"].append({"symbol":owned_symbol,"side":owned_side,
-                    "exchange_result":closed,"exit_reason":"shared account gross exposure exceeded 1x equity"})
+                    "exchange_result":closed,"exit_reason":"bot-owned gross exposure exceeded 1x equity"})
                 positions=_open_positions(api)
                 equity,available=_account_metrics(api,positions)
-                gross=_gross_exposure(api,positions)
+                gross=_bot_gross_exposure(api,positions,ensemble_state=state)
         weights=_target_weights(scan["active"])
         for symbol,x in sorted(active.items()):
             positions=_open_positions(api)
@@ -248,7 +248,7 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
                     "reason":"Existing Supertrend/Bollinger or manual position owns this symbol; cross-strategy entry blocked"})
                 continue
             equity,available=_account_metrics(api,positions)
-            gross=_gross_exposure(api,positions)
+            gross=_bot_gross_exposure(api,positions,ensemble_state=state)
             target=equity*weights[symbol]
             capacity=max(D("0"),equity*MAX_GROSS_LEVERAGE-gross)
             try:
@@ -269,12 +269,12 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
                             "exchange_result":closed,"exit_reason":"20% rebalance buffer: position overweight"})
                         positions=_open_positions(api)
                         equity,available=_account_metrics(api,positions)
-                        gross=_gross_exposure(api,positions)
+                        gross=_bot_gross_exposure(api,positions,ensemble_state=state)
                         target=min(MAX_ASSET_WEIGHT,weights[symbol]*(D("1")-REBALANCE_BUFFER))*equity
                         notional=min(target,max(D("0"),equity*MAX_GROSS_LEVERAGE-gross),available*D("0.95"))
                         if notional<=0:
                             result["not_traded_opportunities"].append({"symbol":symbol,"side":x["side"],
-                                "reason":"No shared account capacity after overweight position close"})
+                                "reason":"No remaining bot-owned allocation or available account margin after overweight position close"})
                             continue
                         opened=_open(api,state,symbol,x["side"],notional)
                         if opened["executed_quantity"]>0:
@@ -292,7 +292,7 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
                 notional=min(target,capacity,available*D("0.95"))
                 if notional<=0:
                     result["not_traded_opportunities"].append({"symbol":symbol,"side":x["side"],
-                        "reason":"Shared account gross-exposure or available-margin capacity exhausted"})
+                        "reason":"Bot-owned gross allocation or available account margin exhausted"})
                     continue
                 opened=_open(api,state,symbol,x["side"],notional)
                 if opened["executed_quantity"]>0:
@@ -311,6 +311,7 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
     positions=_open_positions(api)
     result["open_position_count"]=len(positions)
     result["strategy_managed_position_count"]=len(state["positions"])
-    result["gross_exposure_after_usdt"]=_gross_exposure(api,positions)
+    result["gross_exposure_after_usdt"]=_bot_gross_exposure(api,positions,ensemble_state=state)
+    result["account_total_gross_exposure_after_usdt"]=_gross_exposure(api,positions)
     result["mode"]="ENSEMBLE_PORTFOLIO_RECONCILED"
     return result

@@ -107,6 +107,27 @@ def _gross_exposure(client: Any, positions: list[dict[str, Any]]) -> Decimal:
     return sum((_position_notional(client, row) for row in positions), D("0"))
 
 
+def _bot_managed_positions(positions, *, supertrend_state=None, ensemble_state=None):
+    """Filter exchange positions to those owned by either bot strategy."""
+    if supertrend_state is None:
+        super_path = (os.getenv("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH") or
+                      os.getenv("TOOBIT_STRATEGY_STATE_PATH") or STATE_PATH_DEFAULT)
+        supertrend_state = load_strategy_state(super_path)
+    if ensemble_state is None:
+        from .ensemble_state import load_state as load_ensemble_state
+        ensemble_path = (os.getenv("TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH") or
+                         ".state/strategies/ensemble_trend_following.json")
+        ensemble_state = load_ensemble_state(ensemble_path)
+    owned_keys = set(supertrend_state.get("positions", {}))
+    owned_keys.update(ensemble_state.get("positions", {}))
+    return [row for row in positions if str(row["symbol"]) + "|" + str(row["side"]).upper() in owned_keys]
+
+
+def _bot_gross_exposure(client, positions, *, supertrend_state=None, ensemble_state=None):
+    """Gross notional for bot-owned positions only."""
+    owned = _bot_managed_positions(positions, supertrend_state=supertrend_state, ensemble_state=ensemble_state)
+    return _gross_exposure(client, owned)
+
 def _ensure_isolated_1x(client: Any, symbol: str) -> dict[str, Any]:
     account = client.get_account_leverage(symbol)
     if account.get("marginType") != "ISOLATED":
@@ -393,15 +414,17 @@ def _run_supertrend_bollinger_cycle(
         } for symbol in sorted(active_symbols))
 
     if not daily_locked:
-        # Count every account position toward the gross 1x ceiling, including
-        # manual/unmanaged positions. Never take over an untracked position.
+        # The bot's 1x allocation counts only positions owned by either strategy.
+        # Manual positions still consume available account margin but do not
+        # consume bot-owned gross allocation and are never modified.
         positions = _open_positions(api)
         equity, available = _account_metrics(api, positions)
-        gross = _gross_exposure(api, positions)
+        gross = _bot_gross_exposure(api, positions, supertrend_state=state)
         result["account_equity_usdt"] = equity
         result["available_balance_usdt"] = available
         result["gross_exposure_before_usdt"] = gross
         result["gross_exposure_before_multiple"] = gross / equity
+        result["account_total_gross_exposure_before_usdt"] = _gross_exposure(api, positions)
 
         for row in positions:
             key = f"{row['symbol']}|LONG"
@@ -409,10 +432,10 @@ def _run_supertrend_bollinger_cycle(
                 result["external_positions"].append({
                     "symbol": row["symbol"], "side": row["side"],
                     "notional_usdt": _position_notional(api, row),
-                    "reason": "Untracked position is included in gross exposure but will not be modified",
+                    "reason": "Untracked/manual position is excluded from bot-owned gross allocation and will not be modified",
                 })
 
-        # Hard account-wide 1x ceiling takes precedence over the per-asset
+        # Hard bot-owned 1x ceiling takes precedence over the per-asset
         # rebalance buffer. If market movement has pushed gross exposure above
         # equity, reduce bot-managed positions first; unmanaged positions are
         # counted but never modified.
@@ -430,7 +453,7 @@ def _run_supertrend_bollinger_cycle(
                     **closed, "exit_reason": "hard account-wide gross exposure exceeded 1x equity",
                 })
                 positions = _open_positions(api)
-                gross = _gross_exposure(api, positions)
+                gross = _bot_gross_exposure(api, positions, supertrend_state=state)
 
         target_weight = min(MAX_ASSET_WEIGHT, D("1") / D(len(active_symbols))) if active_symbols else D("0")
         result["target_weight_per_active_symbol"] = target_weight
@@ -460,7 +483,7 @@ def _run_supertrend_bollinger_cycle(
                 current = None
 
             equity, available = _account_metrics(api, positions)
-            gross = _gross_exposure(api, positions)
+            gross = _bot_gross_exposure(api, positions, supertrend_state=state)
             target_notional = equity * target_weight
             if current is not None:
                 current_leverage = _d(current.get("leverage", "0"), "position leverage")
@@ -473,7 +496,7 @@ def _run_supertrend_bollinger_cycle(
                     current = None
                     positions = _open_positions(api)
                     equity, available = _account_metrics(api, positions)
-                    gross = _gross_exposure(api, positions)
+                    gross = _bot_gross_exposure(api, positions, supertrend_state=state)
             if current is not None:
                 current_notional = _position_notional(api, current)
                 current_weight = current_notional / equity
@@ -484,7 +507,7 @@ def _run_supertrend_bollinger_cycle(
                     _close_strategy_position(api, state, symbol)
                     positions = _open_positions(api)
                     equity, available = _account_metrics(api, positions)
-                    gross = _gross_exposure(api, positions)
+                    gross = _bot_gross_exposure(api, positions, supertrend_state=state)
                     reduced_target = min(MAX_ASSET_WEIGHT, target_weight * (D("1") - REBALANCE_BUFFER)) * equity
                     desired = min(reduced_target, max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
                                    available * D("0.95"))
@@ -528,7 +551,7 @@ def _run_supertrend_bollinger_cycle(
             )
             if notional <= 0:
                 result["not_traded_opportunities"].append({
-                    "symbol": symbol, "reason": "No remaining account-wide 1x gross exposure or available margin",
+                    "symbol": symbol, "reason": "No remaining bot-owned 1x allocation or available account margin",
                 })
                 continue
             try:
@@ -557,7 +580,9 @@ def _run_supertrend_bollinger_cycle(
     result["last_processed_session_ms"] = session_end
     result["open_position_count"] = len(_open_positions(api))
     result["strategy_managed_position_count"] = len(state["positions"])
-    result["gross_exposure_after_usdt"] = _gross_exposure(api, _open_positions(api))
+    final_positions = _open_positions(api)
+    result["gross_exposure_after_usdt"] = _bot_gross_exposure(api, final_positions, supertrend_state=state)
+    result["account_total_gross_exposure_after_usdt"] = _gross_exposure(api, final_positions)
     result["gross_exposure_after_multiple"] = (
         result["gross_exposure_after_usdt"] / result.get("account_equity_usdt", D("1"))
         if result.get("account_equity_usdt") else None
@@ -576,29 +601,30 @@ _CYCLE_LOCK = RLock()
 STRATEGY_ORDER = ("supertrend_bollinger", "ensemble_trend_following")
 
 def _shared_risk_assessment(client: Any) -> dict[str, Any]:
-    """Account-wide entry gate shared by both strategies; all positions count."""
+    """Shared gate: gross allocation is bot-owned; free margin is account-wide."""
     now_ms = int(time.time() * 1000)
     positions = _open_positions(client)
     equity, available = _account_metrics(client, positions)
-    gross = _gross_exposure(client, positions)
+    owned_positions = _bot_managed_positions(positions)
+    gross = _gross_exposure(client, owned_positions)
+    account_gross = _gross_exposure(client, positions)
     locked, pnl = _daily_loss_locked(client, now_ms)
     capacity = max(D("0"), equity * MAX_GROSS_LEVERAGE - gross)
-    # Gross capacity is exposed to both engines for sizing/reduction; it does not
-    # suppress their reconciliation path, which may need to reduce an over-limit book.
-    allowed = not locked
     return {
-        "entries_allowed": allowed,
+        "entries_allowed": not locked,
         "daily_loss_locked": locked,
         "daily_net_pnl_usdt": pnl,
         "account_equity_usdt": equity,
         "available_balance_usdt": available,
         "gross_exposure_usdt": gross,
         "gross_exposure_multiple": gross / equity,
+        "account_total_gross_exposure_usdt": account_gross,
+        "account_total_gross_exposure_multiple": account_gross / equity,
+        "manual_or_untracked_position_count": len(positions) - len(owned_positions),
         "gross_capacity_usdt": capacity,
         "new_risk_capacity_available": capacity > 0 and available > 0,
         "max_gross_exposure_multiple": MAX_GROSS_LEVERAGE,
     }
-
 def run_portfolio_cycle(
     client: ToobitFuturesClient | None = None,
     *,
@@ -654,6 +680,13 @@ def run_portfolio_cycle(
     }
     state_env = "TOOBIT_STRATEGY_STATE_PATH"
     previous_state_path = os.environ.get(state_env)
+    super_owner_env = "TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH"
+    ensemble_owner_env = "TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH"
+    previous_super_owner_path = os.environ.get(super_owner_env)
+    previous_ensemble_owner_path = os.environ.get(ensemble_owner_env)
+    os.environ[super_owner_env] = previous_state_path or previous_super_owner_path or STATE_PATH_DEFAULT
+    os.environ[ensemble_owner_env] = (previous_ensemble_owner_path or
+                                      ".state/strategies/ensemble_trend_following.json")
 
     with _CYCLE_LOCK:
         for selected in selected_ids:
@@ -721,6 +754,15 @@ def run_portfolio_cycle(
                 "error": f"{type(exc).__name__}: {str(exc)[:180]}",
             }
             combined["strategy_errors"].append("Final shared-risk reconciliation failed")
+
+    if previous_super_owner_path is None:
+        os.environ.pop(super_owner_env, None)
+    else:
+        os.environ[super_owner_env] = previous_super_owner_path
+    if previous_ensemble_owner_path is None:
+        os.environ.pop(ensemble_owner_env, None)
+    else:
+        os.environ[ensemble_owner_env] = previous_ensemble_owner_path
 
     if combined["strategy_errors"]:
         combined["mode"] = "DUAL_STRATEGY_COMPLETED_WITH_ERRORS"
