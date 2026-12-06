@@ -50,7 +50,7 @@ class ToobitMarketData:
     ) -> list[list]:
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
-        if interval not in {"5m", "15m", "1h"}:
+        if interval not in {"5m", "15m", "1h", "12h"}:
             raise ValueError("unsupported strategy interval")
         if not 1 <= limit <= 1000:
             raise ValueError("kline limit must be between 1 and 1000")
