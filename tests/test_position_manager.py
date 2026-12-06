@@ -178,20 +178,23 @@ class PositionManagerTests(unittest.TestCase):
         self.assertEqual(self.client.set_position_stop_loss.call_count, 5)
         self.assertEqual(self.client.set_position_take_profit.call_count, 5)
 
-    def test_more_than_five_positions_fail_closed(self):
+    def test_more_than_five_positions_are_managed_without_a_count_cap(self):
         self._seed_state()
         symbols = ["ETH-SWAP-USDT", "SOL-SWAP-USDT", "XRP-SWAP-USDT",
                    "DOGE-SWAP-USDT", "BNB-SWAP-USDT"]
         self.client.get_futures_positions.return_value = [
             self.position, *[dict(self.position, symbol=symbol) for symbol in symbols]
         ]
-        with self.assertRaises(PositionManagementError):
-            manage_position_once(
-                self.client, position_state_path=self.position_path,
-                daily_state_path=self.daily_path, timestamp_ms=1800000000000,
-            )
-        self.client.set_position_stop_loss.assert_not_called()
-        self.client.set_position_take_profit.assert_not_called()
+        result = manage_position_once(
+            self.client, position_state_path=self.position_path,
+            daily_state_path=self.daily_path, timestamp_ms=1800000000000,
+        )
+        self.assertEqual(result["open_position_count"], 6)
+        self.assertEqual(result["managed_position_count"], 1)
+        self.assertEqual(result["unmanaged_position_count"], 5)
+        self.client.set_position_stop_loss.assert_called_once()
+        self.client.set_position_take_profit.assert_called_once()
+
 
 
 if __name__ == "__main__":
