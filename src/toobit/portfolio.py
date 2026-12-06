@@ -181,7 +181,7 @@ def _submit_strategy_order(
     if existing is None:
         _ensure_isolated_1x(client, symbol)
     else:
-        leverage = _d(existing.get("positionValue", "0"), "position value") / _d(existing.get("margin", "0"), "position margin")
+        leverage = _d(existing.get("leverage", "0"), "position leverage")
         if leverage > D("1.02"):
             raise RuntimeError(f"{symbol} existing strategy position is not 1x; it must be closed before adding")
     mark = _d(client.get_mark_price(symbol), "mark price")
@@ -286,6 +286,9 @@ def run_portfolio_cycle(
         position = _find_position(positions, symbol)
         if position is None:
             state["positions"].pop(f"{symbol}|LONG", None)
+            # If a legacy exchange-side TP/SL survived a manual/triggered close,
+            # remove it only after the exchange has confirmed the position is flat.
+            api.cancel_position_exit_orders(symbol, "LONG")
             save_strategy_state(state_path, state)
             continue
         if not allow_exits:
