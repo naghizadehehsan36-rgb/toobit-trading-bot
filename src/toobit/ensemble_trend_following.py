@@ -143,6 +143,30 @@ def _open(client: Any, state: dict, symbol: str, side: str, notional: Decimal) -
         "average_entry_price":_dec(order.get("averageFillPrice"),"average fill price"),
         "position_quantity":_dec(row["position"],"position quantity"),"order_status":order.get("status")}
 
+def _add_to_owned_position(client: Any, state: dict, symbol: str, side: str, notional: Decimal) -> dict[str,Any]:
+    rows=_open_positions(client)
+    matches=[p for p in rows if p["symbol"]==symbol]
+    if len(matches)!=1 or matches[0]["side"]!=side:
+        raise RuntimeError(f"Cannot safely add to {symbol}: exchange position ownership is ambiguous")
+    current=matches[0]
+    if current.get("marginType")!="ISOLATED" or _dec(current.get("leverage","0"),"leverage")!=D("1"):
+        raise RuntimeError(f"{symbol} existing position is not confirmed isolated 1x")
+    mark=_dec(client.get_mark_price(symbol),"mark price")
+    qty=_quantity_for_notional(client,symbol,notional,mark)
+    order=client.place_ioc_limit_order(symbol=symbol,side=side,quantity_contracts=qty,
+        planned_total_risk_usdt=None,allow_live_order=True,max_slippage=FEE_SLIPPAGE_CAP)
+    filled=_dec(order.get("executedQuantity","0"),"executed quantity")
+    if filled<=0:
+        return {"symbol":symbol,"side":side,"action":"NOT_FILLED","executed_quantity":D("0"),"order_status":order.get("status")}
+    updated=[p for p in _open_positions(client) if p["symbol"]==symbol and p["side"]==side]
+    if len(updated)!=1:
+        raise RuntimeError(f"Add fill on {symbol} could not be uniquely reconciled")
+    row=updated[0]; key=f"{symbol}|{side}"
+    state["positions"][key].update(quantity_contracts=str(row["position"]),entry_price=str(row["avgPrice"]))
+    return {"symbol":symbol,"side":side,"action":"ADD","executed_quantity":filled,
+        "average_entry_price":_dec(order.get("averageFillPrice"),"average fill price"),
+        "position_quantity":_dec(row["position"],"position quantity"),"order_status":order.get("status")}
+
 def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=True, allow_exits: bool=True) -> dict[str,Any]:
     api=client or ToobitFuturesClient()
     scan=run_scan(api)
@@ -196,20 +220,60 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
         weights=_target_weights(scan["active"])
         for symbol,x in sorted(active.items()):
             positions=_open_positions(api)
-            if any(p["symbol"]==symbol for p in positions):
+            same_symbol=[p for p in positions if p["symbol"]==symbol]
+            key=f"{symbol}|{x['side']}"
+            owned=state["positions"].get(key)
+            if same_symbol and owned is None:
                 result["not_traded_opportunities"].append({"symbol":symbol,"side":x["side"],
-                    "reason":"Existing strategy or manual position owns this symbol; duplicate/cross-owner entry blocked"})
+                    "reason":"Existing Supertrend/Bollinger or manual position owns this symbol; cross-strategy entry blocked"})
                 continue
             equity,available=_account_metrics(api,positions)
             gross=_gross_exposure(api,positions)
             target=equity*weights[symbol]
             capacity=max(D("0"),equity*MAX_GROSS_LEVERAGE-gross)
-            notional=min(target,capacity,available*D("0.95"))
-            if notional<=0:
-                result["not_traded_opportunities"].append({"symbol":symbol,"side":x["side"],
-                    "reason":"Shared account gross-exposure or available-margin capacity exhausted"})
-                continue
             try:
+                if same_symbol:
+                    if len(same_symbol)!=1 or same_symbol[0]["side"]!=x["side"] or owned is None:
+                        result["not_traded_opportunities"].append({"symbol":symbol,"side":x["side"],
+                            "reason":"Existing position direction/ownership conflict; no modification"})
+                        continue
+                    current=same_symbol[0]
+                    current_notional=_position_notional(api,current)
+                    current_weight=current_notional/equity
+                    if current_weight>weights[symbol]*(D("1")+REBALANCE_BUFFER):
+                        # No partial-reduce endpoint is used: close is verified flat, then
+                        # a smaller position is reopened under the same owner.
+                        closed=_close(api,symbol,x["side"])
+                        state["positions"].pop(key,None); save_state(path,state)
+                        result["closed_positions"].append({"symbol":symbol,"side":x["side"],
+                            "exchange_result":closed,"exit_reason":"20% rebalance buffer: position overweight"})
+                        positions=_open_positions(api)
+                        equity,available=_account_metrics(api,positions)
+                        gross=_gross_exposure(api,positions)
+                        target=min(MAX_ASSET_WEIGHT,weights[symbol]*(D("1")-REBALANCE_BUFFER))*equity
+                        notional=min(target,max(D("0"),equity*MAX_GROSS_LEVERAGE-gross),available*D("0.95"))
+                        if notional<=0:
+                            result["not_traded_opportunities"].append({"symbol":symbol,"side":x["side"],
+                                "reason":"No shared account capacity after overweight position close"})
+                            continue
+                        opened=_open(api,state,symbol,x["side"],notional)
+                        if opened["executed_quantity"]>0:
+                            result["opened_positions"].append(opened); result["entry_orders_sent"]+=1
+                            save_state(path,state)
+                    elif current_weight<weights[symbol]*(D("1")-REBALANCE_BUFFER):
+                        increased_target=weights[symbol]*(D("1")+REBALANCE_BUFFER)*equity
+                        delta=min(max(D("0"),increased_target-current_notional),capacity,available*D("0.95"))
+                        if delta>0:
+                            added=_add_to_owned_position(api,state,symbol,x["side"],delta)
+                            if added["executed_quantity"]>0:
+                                result.setdefault("rebalanced_positions",[]).append(added)
+                                result["entry_orders_sent"]+=1; save_state(path,state)
+                    continue
+                notional=min(target,capacity,available*D("0.95"))
+                if notional<=0:
+                    result["not_traded_opportunities"].append({"symbol":symbol,"side":x["side"],
+                        "reason":"Shared account gross-exposure or available-margin capacity exhausted"})
+                    continue
                 opened=_open(api,state,symbol,x["side"],notional)
                 if opened["executed_quantity"]>0:
                     result["opened_positions"].append(opened); result["entry_orders_sent"]+=1
