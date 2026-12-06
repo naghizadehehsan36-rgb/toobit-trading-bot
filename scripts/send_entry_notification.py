@@ -72,7 +72,7 @@ def build_message(report: dict[str, Any]) -> str | None:
         )
     for row in closed:
         lines.append(f"⚫ Position closed: {row['symbol']} | {row.get('side', 'LONG')} | strategy {row.get('strategy_id', strategy)} | {row.get('exit_reason', 'signal exit')}")
-    return "\\n".join(lines).replace("\\\\n", "\\n")
+    return "\n".join(lines)
 
 
 def main() -> int:
