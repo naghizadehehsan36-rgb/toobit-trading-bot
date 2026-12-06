@@ -282,7 +282,7 @@ def _daily_loss_locked(client: Any, now_ms: int) -> tuple[bool, Decimal]:
     return daily_loss_limit_hit(daily, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT), pnl
 
 
-def run_portfolio_cycle(
+def _run_supertrend_bollinger_cycle(
     client: ToobitFuturesClient | None = None,
     *,
     allow_entries: bool = True,
@@ -565,4 +565,46 @@ def run_portfolio_cycle(
     result["mode"] = result.get("mode") or "STRATEGY_PORTFOLIO_RECONCILED"
     if result["mode"] == "STRATEGY_SCAN_COMPLETE":
         result["mode"] = "STRATEGY_PORTFOLIO_RECONCILED"
+    return result
+
+
+# Strategy execution is dispatched through the registry. New strategies register
+# an executor with the same keyword-only contract instead of modifying this
+# portfolio engine or the workflow entry points.
+def run_portfolio_cycle(
+    client: ToobitFuturesClient | None = None,
+    *,
+    allow_entries: bool = True,
+    allow_exits: bool = True,
+    strategy_id: str | None = None,
+) -> dict[str, Any]:
+    from .strategies import load_builtin_strategies
+    from .strategies.registry import get_strategy_executor
+
+    load_builtin_strategies()
+    selected = (strategy_id or os.getenv("TOOBIT_STRATEGY_ID") or "supertrend_bollinger").strip()
+    executor = get_strategy_executor(selected)
+
+    # Each strategy receives its own durable state file. This prevents a newly
+    # added strategy from interpreting another strategy's positions/session as
+    # its own. The current built-in keeps its existing state path for migration.
+    state_env = "TOOBIT_STRATEGY_STATE_PATH"
+    previous_state_path = os.environ.get(state_env)
+    if selected == "supertrend_bollinger":
+        selected_state_path = previous_state_path or STATE_PATH_DEFAULT
+    else:
+        selected_state_path = (
+            os.getenv(f"TOOBIT_{selected.upper()}_STATE_PATH")
+            or f".state/strategies/{selected}.json"
+        )
+    os.environ[state_env] = selected_state_path
+    try:
+        result = executor(client, allow_entries=allow_entries, allow_exits=allow_exits)
+    finally:
+        if previous_state_path is None:
+            os.environ.pop(state_env, None)
+        else:
+            os.environ[state_env] = previous_state_path
+    result.setdefault("strategy_id", selected)
+    result.setdefault("strategy_state_path", selected_state_path)
     return result

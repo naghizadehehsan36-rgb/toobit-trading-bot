@@ -61,6 +61,7 @@ jobs:
           TOOBIT_POSITION_MANAGER_ENABLED: ${{ vars.TOOBIT_POSITION_MANAGER_ENABLED }}
           TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
           TOOBIT_POSITION_STATE_PATH: .state/open_position.json
+          TOOBIT_STRATEGY_ID: ${{ vars.TOOBIT_STRATEGY_ID }}
           TOOBIT_STRATEGY_STATE_PATH: .state/strategy_state.json
           TOOBIT_DAILY_STATE_PATH: .state/daily_risk.json
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

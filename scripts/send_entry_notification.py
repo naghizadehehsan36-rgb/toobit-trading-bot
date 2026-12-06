@@ -1,37 +1,66 @@
-"""Notify Telegram about confirmed daily strategy portfolio actions."""
+"""Notify Telegram about confirmed strategy portfolio changes."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from toobit.telegram import notify_telegram_safely
 
 
-def main() -> int:
-    report = json.loads(Path("entry-report.json").read_text(encoding="utf-8"))
+def _read_report(path: str = "entry-report.json") -> dict[str, Any]:
+    """Read the last JSON object, tolerating harmless console lines around it."""
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    for line in reversed(lines):
+        candidate = line.strip()
+        if not candidate.startswith("{"):
+            continue
+        try:
+            report = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(report, dict):
+            return report
+    raise ValueError("entry-report.json contains no valid JSON report")
+
+
+def build_message(report: dict[str, Any]) -> str | None:
     opened = report.get("opened_positions") or []
     closed = report.get("closed_positions") or []
     rebalanced = report.get("rebalanced_positions") or []
     if not opened and not closed and not rebalanced:
-        print(json.dumps({"telegram_notification": {"status": "skipped", "reason": "no_portfolio_change"}}))
-        return 0
+        return None
 
-    lines = ["📊 Toobit bot: Supertrend + Bollinger portfolio update"]
+    strategy = report.get("strategy_id") or report.get("strategy") or "Trading strategy"
+    lines = [f"📊 Toobit bot: {strategy} portfolio update"]
     for row in opened:
         lines.append(
-            f"🟢 LONG opened: {row['symbol']} | qty {row['executed_quantity']} "
-            f"| avg {row['average_entry_price']} | 1x isolated"
+            f"🟢 NEW POSITION CONFIRMED: {row['symbol']} | LONG | "
+            f"filled qty {row['executed_quantity']} | average price {row['average_entry_price']} | 1x isolated"
         )
     for row in rebalanced:
         lines.append(
-            f"🔄 Rebalanced: {row['symbol']} | {row['action']} "
-            f"| qty {row['executed_quantity']} | 1x isolated"
+            f"🔄 Position adjusted: {row['symbol']} | {row['action']} "
+            f"| filled qty {row['executed_quantity']} | 1x isolated"
         )
     for row in closed:
-        lines.append(f"⚫ LONG closed: {row['symbol']} | daily signal no longer valid")
-    lines.append("Exit rule: close when any daily Supertrend/Bollinger entry condition fails.")
-    result = notify_telegram_safely("\n".join(lines))
+        lines.append(f"⚫ Position closed: {row['symbol']} | daily strategy exit signal")
+    return "\\n".join(lines)
+
+
+def main() -> int:
+    report = _read_report()
+    message = build_message(report)
+    if message is None:
+        print(json.dumps({"telegram_notification": {"status": "skipped", "reason": "no_portfolio_change"}}))
+        return 0
+
+    result = notify_telegram_safely(message)
     print(json.dumps({"telegram_notification": result}, sort_keys=True))
+    if result.get("status") != "sent":
+        # Do not stop portfolio/risk management because Telegram is unavailable,
+        # but make a skipped/failed delivery highly visible in the Actions log.
+        print(f"::warning::Telegram notification was not confirmed: {result.get('reason', 'unknown reason')}")
     return 0
 
 
