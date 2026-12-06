@@ -107,6 +107,27 @@ def _gross_exposure(client: Any, positions: list[dict[str, Any]]) -> Decimal:
     return sum((_position_notional(client, row) for row in positions), D("0"))
 
 
+def _bot_managed_positions(positions, *, supertrend_state=None, ensemble_state=None):
+    """Filter exchange positions to those owned by either bot strategy."""
+    if supertrend_state is None:
+        super_path = (os.getenv("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH") or
+                      os.getenv("TOOBIT_STRATEGY_STATE_PATH") or STATE_PATH_DEFAULT)
+        supertrend_state = load_strategy_state(super_path)
+    if ensemble_state is None:
+        from .ensemble_state import load_state as load_ensemble_state
+        ensemble_path = (os.getenv("TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH") or
+                         ".state/strategies/ensemble_trend_following.json")
+        ensemble_state = load_ensemble_state(ensemble_path)
+    owned_keys = set(supertrend_state.get("positions", {}))
+    owned_keys.update(ensemble_state.get("positions", {}))
+    return [row for row in positions if str(row["symbol"]) + "|" + str(row["side"]).upper() in owned_keys]
+
+
+def _bot_gross_exposure(client, positions, *, supertrend_state=None, ensemble_state=None):
+    """Gross notional for bot-owned positions only."""
+    owned = _bot_managed_positions(positions, supertrend_state=supertrend_state, ensemble_state=ensemble_state)
+    return _gross_exposure(client, owned)
+
 def _ensure_isolated_1x(client: Any, symbol: str) -> dict[str, Any]:
     account = client.get_account_leverage(symbol)
     if account.get("marginType") != "ISOLATED":
@@ -393,11 +414,12 @@ def _run_supertrend_bollinger_cycle(
         } for symbol in sorted(active_symbols))
 
     if not daily_locked:
-        # Count every account position toward the gross 1x ceiling, including
-        # manual/unmanaged positions. Never take over an untracked position.
+        # The bot's 1x allocation counts only positions owned by either strategy.
+        # Manual positions still consume available account margin but do not
+        # consume bot-owned gross allocation and are never modified.
         positions = _open_positions(api)
         equity, available = _account_metrics(api, positions)
-        gross = _gross_exposure(api, positions)
+        gross = _bot_gross_exposure(api, positions, supertrend_state=state)
         result["account_equity_usdt"] = equity
         result["available_balance_usdt"] = available
         result["gross_exposure_before_usdt"] = gross
@@ -576,29 +598,30 @@ _CYCLE_LOCK = RLock()
 STRATEGY_ORDER = ("supertrend_bollinger", "ensemble_trend_following")
 
 def _shared_risk_assessment(client: Any) -> dict[str, Any]:
-    """Account-wide entry gate shared by both strategies; all positions count."""
+    """Shared gate: gross allocation is bot-owned; free margin is account-wide."""
     now_ms = int(time.time() * 1000)
     positions = _open_positions(client)
     equity, available = _account_metrics(client, positions)
-    gross = _gross_exposure(client, positions)
+    owned_positions = _bot_managed_positions(positions)
+    gross = _gross_exposure(client, owned_positions)
+    account_gross = _gross_exposure(client, positions)
     locked, pnl = _daily_loss_locked(client, now_ms)
     capacity = max(D("0"), equity * MAX_GROSS_LEVERAGE - gross)
-    # Gross capacity is exposed to both engines for sizing/reduction; it does not
-    # suppress their reconciliation path, which may need to reduce an over-limit book.
-    allowed = not locked
     return {
-        "entries_allowed": allowed,
+        "entries_allowed": not locked,
         "daily_loss_locked": locked,
         "daily_net_pnl_usdt": pnl,
         "account_equity_usdt": equity,
         "available_balance_usdt": available,
         "gross_exposure_usdt": gross,
         "gross_exposure_multiple": gross / equity,
+        "account_total_gross_exposure_usdt": account_gross,
+        "account_total_gross_exposure_multiple": account_gross / equity,
+        "manual_or_untracked_position_count": len(positions) - len(owned_positions),
         "gross_capacity_usdt": capacity,
         "new_risk_capacity_available": capacity > 0 and available > 0,
         "max_gross_exposure_multiple": MAX_GROSS_LEVERAGE,
     }
-
 def run_portfolio_cycle(
     client: ToobitFuturesClient | None = None,
     *,
