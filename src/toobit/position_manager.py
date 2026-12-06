@@ -204,39 +204,52 @@ def manage_position_once(
         # Take-profit is reconciled independently. Never use the paired
         # trading-stop endpoint here because that would resubmit/reset the
         # already-established stop-loss while only the TP needs attention.
-        target_orders = []
-        any_target_orders = []
-        for order in active_orders:
-            if order.get("stopOrderType") != "TAKE_PROFIT":
-                continue
-            any_target_orders.append(order)
+        any_target_orders = [
+            order for order in active_orders
+            if order.get("stopOrderType") == "TAKE_PROFIT"
+        ]
+        if len(any_target_orders) > 1:
+            raise PositionManagementError(
+                f"Multiple active take-profit orders exist for {key}; "
+                "refusing to create, replace, or cancel any automatically"
+            )
+        if any_target_orders:
+            # An existing, correctly typed full-position MARK_PRICE TP is
+            # authoritative even when its trigger differs from today's
+            # recalculated +100% target. Keep it unchanged: entry/size updates
+            # must never cause the manager to replace a live protective order.
+            existing_target = any_target_orders[0]
             try:
-                price = Decimal(str(order.get("stopPrice", "0")))
-                qty = Decimal(str(order.get("origQty", "0")))
-            except Exception:
-                continue
-            if qty != 0 and qty < quantity:
+                existing_price = Decimal(str(existing_target.get("stopPrice", "0")))
+                existing_qty = Decimal(str(existing_target.get("origQty", "0")))
+            except Exception as exc:
+                raise PositionManagementError(
+                    f"Existing take-profit has unreadable price/quantity for {key}; "
+                    "manual exchange review required"
+                ) from exc
+            if not existing_price.is_finite() or existing_price <= 0:
+                raise PositionManagementError(
+                    f"Existing take-profit has an invalid trigger price for {key}; "
+                    "manual exchange review required"
+                )
+            if existing_qty != 0 and existing_qty < quantity:
                 raise PositionManagementError(
                     f"Existing take-profit does not cover the full open quantity for {key}; "
-                    "refusing to submit another target"
+                    "manual exchange review required; no replacement submitted"
                 )
-            if (price == target_price and (qty == 0 or qty >= quantity)
-                    and order.get("stopType", "FIXED_STOP") == "FIXED_STOP"
-                    and order.get("triggerBy") == "MARK_PRICE"):
-                target_orders.append(order)
-        if len(target_orders) > 1:
-            raise PositionManagementError(
-                f"Multiple matching active take-profit orders exist for {key}; "
-                "refusing to create another"
-            )
-        if target_orders:
+            if (existing_target.get("stopType", "FIXED_STOP") != "FIXED_STOP"
+                    or existing_target.get("triggerBy") != "MARK_PRICE"):
+                raise PositionManagementError(
+                    f"Existing take-profit is not a fixed MARK_PRICE order for {key}; "
+                    "manual exchange review required; no replacement submitted"
+                )
+            target_price = existing_price
             target_verified = True
             target_created = False
-        elif any_target_orders:
-            raise PositionManagementError(
-                f"An active take-profit exists at an unexpected price/quantity for {key}; "
-                "refusing to duplicate or replace it automatically"
-            )
+            target_roi_percent = (
+                (target_price - entry) / entry if side == "LONG"
+                else (entry - target_price) / entry
+            ) * leverage * Decimal("100")
         else:
             target_result = client.set_position_take_profit(
                 symbol, side, target_price, trigger_by="MARK_PRICE"
@@ -245,12 +258,13 @@ def manage_position_once(
                 raise PositionManagementError(f"Exchange take-profit verification failed for {key}")
             target_verified = True
             target_created = True
+            target_roi_percent = DEFAULT_TAKE_PROFIT_ROI_PERCENT
         exits_updated = stop_created or target_created
 
         state = dict(working[key])
         state["quantity_contracts"] = format(quantity, "f")
         state["entry_price"] = format(entry, "f")
-        state["take_profit_roi_percent"] = format(DEFAULT_TAKE_PROFIT_ROI_PERCENT, "f")
+        state["take_profit_roi_percent"] = format(target_roi_percent, "f")
         state["stop_loss_enabled"] = True
         state["stop_roi_percent"] = format(DEFAULT_STOP_LOSS_ROI_PERCENT, "f")
         working[key] = state
@@ -263,7 +277,7 @@ def manage_position_once(
             "stop_loss_price": stop_price,
             "stop_loss_active": True,
             "stop_loss_created": stop_created,
-            "take_profit_roi_percent": DEFAULT_TAKE_PROFIT_ROI_PERCENT,
+            "take_profit_roi_percent": target_roi_percent,
             "take_profit_price": target_price,
             "take_profit_verified": target_verified,
             "exits_updated": exits_updated,
