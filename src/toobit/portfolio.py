@@ -153,8 +153,18 @@ def _persist_open_position(client: Any, state: dict[str, Any], symbol: str) -> d
     row = matching[0]
     qty = abs(_d(row["position"], "filled position quantity"))
     entry = _d(row["avgPrice"], "average entry price")
+    leverage = _d(row.get("leverage", "0"), "confirmed position leverage")
     if qty <= 0 or entry <= 0:
         raise RuntimeError(f"invalid reconciled position values for {symbol}")
+    if row.get("marginType") != "ISOLATED" or leverage != D("1"):
+        try:
+            client.flash_close_position(symbol, "LONG")
+            client.cancel_position_exit_orders(symbol, "LONG")
+        except Exception as close_error:
+            raise RuntimeError(
+                f"CRITICAL: {symbol} opened without confirmed 1x isolated margin and automatic close failed: {close_error}"
+            ) from close_error
+        raise RuntimeError(f"{symbol} entry was closed because 1x ISOLATED position settings were not confirmed")
     key = f"{symbol}|LONG"
     previous = state["positions"].get(key, {})
     state["positions"][key] = {
