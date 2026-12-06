@@ -113,7 +113,7 @@ def _target_weights(active: list[dict[str,Any]]) -> dict[str,Decimal]:
 def _close(client: Any, symbol: str, side: str) -> dict[str,Any]:
     # Daily-signal exit uses a verified reduce-only IOC close; no stop is created or moved.
     result=client.close_position_with_ioc_and_preserve_stop(
-        symbol,side,allow_live_close=True,require_stop=False)
+        symbol,side,allow_live_close=True,require_stop=False,max_slippage=FEE_SLIPPAGE_CAP)
     if result.get("closed") is not True: raise RuntimeError("Exchange did not confirm flat position")
     return result
 
