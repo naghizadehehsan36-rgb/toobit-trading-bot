@@ -53,7 +53,7 @@ jobs:
       - name: Initialize persistent state directory
         run: mkdir -p .state
 
-      - name: Reconcile position and enforce risk controls
+      - name: Reconcile daily Supertrend/Bollinger signal exits
         env:
           PYTHONPATH: src
           TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
@@ -61,6 +61,7 @@ jobs:
           TOOBIT_POSITION_MANAGER_ENABLED: ${{ vars.TOOBIT_POSITION_MANAGER_ENABLED }}
           TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
           TOOBIT_POSITION_STATE_PATH: .state/open_position.json
+          TOOBIT_STRATEGY_STATE_PATH: .state/strategy_state.json
           TOOBIT_DAILY_STATE_PATH: .state/daily_risk.json
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
