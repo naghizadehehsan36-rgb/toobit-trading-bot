@@ -291,11 +291,12 @@ def run_portfolio_cycle(
     # Exit checks always run before considering new entries. Only positions
     # explicitly recorded in strategy_state.json are bot-managed by this strategy.
     positions = _open_positions(api)
-    for symbol in list(state["positions"]):
+    for key, position_state in list(state["positions"].items()):
+        symbol = str(position_state["symbol"])
         signal = signals.get(symbol)
         position = _find_position(positions, symbol)
         if position is None:
-            state["positions"].pop(f"{symbol}|LONG", None)
+            state["positions"].pop(key, None)
             # If a legacy exchange-side TP/SL survived a manual/triggered close,
             # remove it only after the exchange has confirmed the position is flat.
             api.cancel_position_exit_orders(symbol, "LONG")
