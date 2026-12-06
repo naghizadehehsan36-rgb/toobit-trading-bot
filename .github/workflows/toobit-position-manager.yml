@@ -56,6 +56,7 @@ jobs:
       - name: Reconcile daily Supertrend/Bollinger signal exits
         env:
           PYTHONPATH: src
+          TOOBIT_DUAL_STRATEGY_ENABLED: 'true'
           TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
           TOOBIT_API_SECRET: ${{ secrets.TOOBIT_API_SECRET }}
           TOOBIT_POSITION_MANAGER_ENABLED: ${{ vars.TOOBIT_POSITION_MANAGER_ENABLED }}
