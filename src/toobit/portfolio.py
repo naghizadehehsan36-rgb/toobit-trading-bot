@@ -582,7 +582,7 @@ def run_portfolio_cycle(
     from .strategies.registry import get_strategy_executor
 
     load_builtin_strategies()
-    selected = (strategy_id or os.getenv("TOOBIT_STRATEGY_ID", "supertrend_bollinger")).strip()
+    selected = (strategy_id or os.getenv("TOOBIT_STRATEGY_ID") or "supertrend_bollinger").strip()
     executor = get_strategy_executor(selected)
     result = executor(client, allow_entries=allow_entries, allow_exits=allow_exits)
     result.setdefault("strategy_id", selected)
