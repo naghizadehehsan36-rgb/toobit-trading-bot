@@ -41,7 +41,7 @@ class StrategyRegistryTests(unittest.TestCase):
         with patch.dict("os.environ", {"TOOBIT_DUAL_STRATEGY_ENABLED": "true"}, clear=False), \
              patch("toobit.portfolio._shared_risk_assessment", return_value={"entries_allowed": True}), \
              patch("toobit.strategies.registry.get_strategy_executor", side_effect=executor_for):
-            result = run_portfolio_cycle(Mock())
+            result = run_portfolio_cycle(client)
         self.assertEqual([x[0] for x in calls], ["supertrend_bollinger", "ensemble_trend_following"])
         self.assertEqual(len(result["strategies"]), 2)
         self.assertEqual(len(result["strategy_errors"]), 1)
