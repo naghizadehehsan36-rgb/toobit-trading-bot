@@ -583,7 +583,9 @@ def _shared_risk_assessment(client: Any) -> dict[str, Any]:
     gross = _gross_exposure(client, positions)
     locked, pnl = _daily_loss_locked(client, now_ms)
     capacity = max(D("0"), equity * MAX_GROSS_LEVERAGE - gross)
-    # Gross capacity is exposed to both engines for sizing/reduction; it does not\n    # suppress their reconciliation path, which may need to reduce an over-limit book.\n    allowed = not locked
+    # Gross capacity is exposed to both engines for sizing/reduction; it does not
+    # suppress their reconciliation path, which may need to reduce an over-limit book.
+    allowed = not locked
     return {
         "entries_allowed": allowed,
         "daily_loss_locked": locked,
@@ -592,7 +594,8 @@ def _shared_risk_assessment(client: Any) -> dict[str, Any]:
         "available_balance_usdt": available,
         "gross_exposure_usdt": gross,
         "gross_exposure_multiple": gross / equity,
-        "gross_capacity_usdt": capacity,\n        "new_risk_capacity_available": capacity > 0 and available > 0,
+        "gross_capacity_usdt": capacity,
+        "new_risk_capacity_available": capacity > 0 and available > 0,
         "max_gross_exposure_multiple": MAX_GROSS_LEVERAGE,
     }
 
