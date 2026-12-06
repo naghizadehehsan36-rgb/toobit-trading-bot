@@ -26,7 +26,7 @@ class EntryNotificationTests(unittest.TestCase):
     def test_report_reader_uses_last_valid_json_object(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "entry-report.json"
-            path.write_text('debug line\\n{"opened_positions": []}\\ntrailing log\\n', encoding="utf-8")
+            path.write_text('debug line\n{"opened_positions": []}\ntrailing log\n', encoding="utf-8")
             with patch("scripts.send_entry_notification.Path", return_value=path):
                 self.assertEqual(_read_report(), {"opened_positions": []})
 
