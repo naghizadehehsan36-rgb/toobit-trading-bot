@@ -679,6 +679,13 @@ def run_portfolio_cycle(
     }
     state_env = "TOOBIT_STRATEGY_STATE_PATH"
     previous_state_path = os.environ.get(state_env)
+    super_owner_env = "TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH"
+    ensemble_owner_env = "TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH"
+    previous_super_owner_path = os.environ.get(super_owner_env)
+    previous_ensemble_owner_path = os.environ.get(ensemble_owner_env)
+    os.environ[super_owner_env] = previous_state_path or STATE_PATH_DEFAULT
+    os.environ[ensemble_owner_env] = (previous_ensemble_owner_path or
+                                      ".state/strategies/ensemble_trend_following.json")
 
     with _CYCLE_LOCK:
         for selected in selected_ids:
@@ -746,6 +753,15 @@ def run_portfolio_cycle(
                 "error": f"{type(exc).__name__}: {str(exc)[:180]}",
             }
             combined["strategy_errors"].append("Final shared-risk reconciliation failed")
+
+    if previous_super_owner_path is None:
+        os.environ.pop(super_owner_env, None)
+    else:
+        os.environ[super_owner_env] = previous_super_owner_path
+    if previous_ensemble_owner_path is None:
+        os.environ.pop(ensemble_owner_env, None)
+    else:
+        os.environ[ensemble_owner_env] = previous_ensemble_owner_path
 
     if combined["strategy_errors"]:
         combined["mode"] = "DUAL_STRATEGY_COMPLETED_WITH_ERRORS"
