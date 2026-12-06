@@ -312,5 +312,6 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
     result["open_position_count"]=len(positions)
     result["strategy_managed_position_count"]=len(state["positions"])
     result["gross_exposure_after_usdt"]=_bot_gross_exposure(api,positions,ensemble_state=state)
+    result["account_total_gross_exposure_after_usdt"]=_gross_exposure(api,positions)
     result["mode"]="ENSEMBLE_PORTFOLIO_RECONCILED"
     return result
