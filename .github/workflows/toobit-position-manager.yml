@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   manage:
-    if: vars.TOOBIT_POSITION_MANAGER_ENABLED == 'true' && vars.TOOBIT_LIVE_TRADING_ENABLED == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    if: vars.TOOBIT_POSITION_MANAGER_ENABLED == 'true' && vars.TOOBIT_LIVE_TRADING_ENABLED == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
