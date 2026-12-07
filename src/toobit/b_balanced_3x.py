@@ -764,6 +764,7 @@ def execute(
                 protected = api.place_b_balanced_catastrophe_stop(
                     SYMBOL, "LONG", actual_qty, D(str(pos.catastrophe_stop_level))
                 )
+                pos.catastrophe_stop_level = float(protected["effectiveStopPrice"])
                 execution["stop_order_id"] = protected["order"].get("orderId")
                 execution["halted"] = False
                 execution["halt_reason"] = ""
