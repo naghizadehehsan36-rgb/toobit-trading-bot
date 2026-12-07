@@ -768,7 +768,7 @@ class ToobitFuturesClient:
         }
         request_error = None
         try:
-            self._request_v2_json("POST", "/api/v2/futures/order", body)
+            self._request("POST", "/api/v2/futures/order", body, signed=True)
         except Exception as exc:
             request_error = exc
         deadline = time.monotonic() + 5.0
@@ -821,7 +821,24 @@ class ToobitFuturesClient:
             and Decimal(str(row.get("position", "0"))) > 0
         ]
         if not matches:
-            return {"closed": True, "already_flat": True, "canceled_stops": []}
+            # Flat is confirmed; only now may any orphaned strategy stop be canceled.
+            orphaned = [
+                row for row in self.get_open_algo_orders(symbol, stop_category="STOP")
+                if row.get("symbol") == symbol and row.get("positionSide") == "LONG"
+                and row.get("type") == "STOP_MARKET" and row.get("status") == "ORDER_NEW"
+            ]
+            canceled = []
+            for stop in orphaned:
+                if not stop.get("orderId"):
+                    raise ToobitAPIError("Flat BTC account has an orphan stop without orderId")
+                result = self._request(
+                    "DELETE", "/api/v2/futures/algo-order",
+                    {"orderId": stop["orderId"], "category": "USDT"}, signed=True,
+                )
+                if not isinstance(result, dict) or result.get("data", {}).get("status") != "ORDER_CANCELED":
+                    raise ToobitAPIError("Orphan B_balanced_3x STOP_MARKET cancellation was not confirmed")
+                canceled.append(str(stop["orderId"]))
+            return {"closed": True, "already_flat": True, "canceled_stops": canceled}
         if len(matches) != 1:
             raise ToobitAPIError("Ambiguous BTC long position; refusing B_balanced_3x close")
         position = matches[0]
