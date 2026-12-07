@@ -779,7 +779,7 @@ def execute(
         runner.state.position_state == "pending_entry"
         and runner.state.pending_order is not None
         and runner.state.pending_order.order_type == "entry"
-        and any(event.startswith("ENTRY_QUEUED") for event in events)
+        and any(event.startswith("ENTRY_SIGNAL") for event in events)
     )
     if pending_entry_signal:
         pending = runner.state.pending_order
