@@ -162,6 +162,20 @@ class BBalancedRuleTests(unittest.TestCase):
             _live_reconcile(client, runner, execution)
         client.place_b_balanced_catastrophe_stop.assert_not_called()
 
+    def test_live_reconciliation_refuses_manual_short_btc_position(self):
+        from toobit.b_balanced_3x import _live_reconcile
+        runner = BBalancedRunner()
+        client = Mock()
+        client.get_futures_positions.return_value = [{
+            "symbol": "BTC-SWAP-USDT", "side": "SHORT", "position": "0.1",
+            "avgPrice": "100", "leverage": "3",
+        }]
+        with self.assertRaisesRegex(Exception, "non-LONG/manual BTC position"):
+            _live_reconcile(client, runner, {"halted": False})
+        client.get_open_algo_orders.assert_not_called()
+        client.place_b_balanced_catastrophe_stop.assert_not_called()
+        client.close_b_balanced_market_position.assert_not_called()
+
     def test_builtin_loader_registers_b_balanced_as_an_independent_executor(self):
         from toobit.strategies import load_builtin_strategies
         from toobit.strategies.registry import get_strategy_executor
