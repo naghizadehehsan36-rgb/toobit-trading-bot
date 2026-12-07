@@ -149,7 +149,8 @@ def _recover_pending_orders(client: Any, state: dict, path: str) -> list[dict[st
             "side":pending["side"],"status":order.get("status"),"executed_quantity":executed})
     return recovered
 
-def _open(client: Any, state: dict, symbol: str, side: str, notional: Decimal, path: str) -> dict[str,Any]:
+def _open(client: Any, state: dict, symbol: str, side: str, notional: Decimal, path: str | None = None) -> dict[str,Any]:
+    path = path or os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT)
     positions=_open_positions(client)
     same=[x for x in positions if x["symbol"]==symbol]
     if same: raise RuntimeError(f"position already exists for {symbol}; ownership conflict")
