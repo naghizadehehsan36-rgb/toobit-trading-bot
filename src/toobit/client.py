@@ -709,6 +709,8 @@ class ToobitFuturesClient:
         if not notional.is_finite() or notional <= 0:
             raise ValueError("strategy position notional must be positive")
         contract = self.get_contract(symbol)
+        if contract.get("quoteAsset") != "USDT" or contract.get("inverse") is True:
+            raise ToobitAPIError("B_balanced_3x requires a linear USDT-margined contract")
         mark = self.get_mark_price(symbol)
         tiers = tiers_from_risk_limits(
             self.get_risk_limits(symbol), contract["contractMultiplier"], mark
@@ -745,6 +747,10 @@ class ToobitFuturesClient:
         if not qty.is_finite() or qty <= 0:
             raise ValueError("entry quantity must be positive")
         contract = self.get_contract(symbol)
+        if contract.get("quoteAsset") != "USDT" or contract.get("inverse") is True:
+            raise ToobitAPIError("B_balanced_3x requires a linear USDT-margined contract")
+        if contract.get("status") != "TRADING":
+            raise ToobitAPIError("BTC-SWAP-USDT is not currently trading")
         minimum, step = contract_quantity_rules(contract)
         if qty < minimum or qty % step != 0:
             raise ToobitAPIError("B_balanced_3x entry quantity violates exchange contract rules")
