@@ -81,10 +81,17 @@ def main() -> int:
     )
     Path(state_path).parent.mkdir(parents=True, exist_ok=True)
     os.environ["TOOBIT_STRATEGY_STATE_PATH"] = state_path
-    # Keep every legacy state namespace account-local as well.
-    os.environ["TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH"] = state_path
-    os.environ["TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH"] = state_path
-    os.environ["TOOBIT_POSITION_STATE_PATH"] = f".state/{account.lower()}/legacy_positions.json"
+    # Set only this strategy's canonical state path. Never alias another
+    # strategy's legacy state namespace to this file: their schemas differ.
+    if strategy_id == "supertrend_bollinger":
+        os.environ["TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH"] = state_path
+        os.environ.pop("TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH", None)
+    elif strategy_id == "ensemble_trend_following":
+        os.environ["TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH"] = state_path
+        os.environ.pop("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH", None)
+    os.environ["TOOBIT_POSITION_STATE_PATH"] = (
+        f".state/{account.lower()}/legacy_positions.json"
+    )
 
     executor = get_strategy_executor(strategy_id)
     result = executor(client, allow_entries=False, allow_exits=False)
