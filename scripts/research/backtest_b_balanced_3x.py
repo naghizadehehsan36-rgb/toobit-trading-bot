@@ -36,6 +36,16 @@ def run(bars, funding_rows):
         except (ValueError,TypeError,KeyError): pass
     closes=[]; active=False; zone=None; zone_id=0; pos=None; pending=None
     bars_since_exit=999; trades=[]; regime_events=0
+    def close_trade(bar,reason,price):
+        raw=(price-pos["entry"])/pos["entry"]
+        gross=raw*CFG["frac"]
+        costs=2*(CFG["fee"]+CFG["slip"])*CFG["frac"]
+        net=gross+pos["funding"]-costs
+        trades.append(dict(entry_time=pos["entry_ts"],exit_time=bar["ts"].isoformat(),
+            entry=pos["entry"],exit=price,entry_type=pos["kind"],zone=pos["zone"],
+            exit_reason=reason,hold_bars=pos["held"],gross_return=gross,
+            funding_return=pos["funding"],cost_return=-costs,net_return=net,
+            max_adverse=pos["adverse"]))
     for i,b in enumerate(bars):
         # 1. Fill previous bar's queued order at this bar's open
         if pending:
@@ -93,16 +103,6 @@ def run(bars, funding_rows):
             if b["close"]>zone["high"]: zone["high"]=b["close"]
     if pos:
         close_trade(bars[-1],"end_of_series",bars[-1]["close"])
-    def close_trade(bar,reason,price):
-        raw=(price-pos["entry"])/pos["entry"]
-        gross=raw*CFG["frac"]
-        costs=2*(CFG["fee"]+CFG["slip"])*CFG["frac"]
-        net=gross+pos["funding"]-costs
-        trades.append(dict(entry_time=pos["entry_ts"],exit_time=bar["ts"].isoformat(),
-            entry=pos["entry"],exit=price,entry_type=pos["kind"],zone=pos["zone"],
-            exit_reason=reason,hold_bars=pos["held"],gross_return=gross,
-            funding_return=pos["funding"],cost_return=-costs,net_return=net,
-            max_adverse=pos["adverse"]))
     return trades,regime_events
 
 def main():
