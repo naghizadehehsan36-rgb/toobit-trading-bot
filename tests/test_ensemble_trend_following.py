@@ -69,6 +69,7 @@ class EnsembleStrategyTests(unittest.TestCase):
         client.get_mark_price.return_value = Decimal("100")
         client.get_contract.return_value = {
             "contractMultiplier": "1",
+            "minTradePrecision": "0.1",
             "filters": [{"filterType": "LOT_SIZE", "minQty": "0.1", "stepSize": "0.1"}],
         }
         client.place_ioc_limit_order.return_value = {
