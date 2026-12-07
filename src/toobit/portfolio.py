@@ -431,22 +431,11 @@ def _run_supertrend_bollinger_cycle(
         return result
 
     now_ms = int(time.time() * 1000)
-    try:
-        daily_locked, daily_pnl = _daily_loss_locked(api, now_ms)
-        result["daily_net_pnl_usdt"] = daily_pnl
-        result["daily_loss_limit_usdt"] = DEFAULT_DAILY_LOSS_LIMIT
-        result["daily_loss_locked"] = daily_locked
-    except Exception as exc:
-        daily_locked = True
-        result["daily_loss_locked"] = True
-        result["daily_risk_error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
-
-    if daily_locked:
-        result["not_traded_opportunities"].extend({
-            "symbol": symbol, "reason": "Daily loss limit or daily risk data check blocks new risk"
-        } for symbol in sorted(active_symbols))
-
-    if not daily_locked:
+    # No user-global daily-loss lock is applied here. This account runs only
+    # Supertrend + Bollinger; its portfolio constraints come from its own
+    # strategy specification (1x, 20% per asset, 100% gross, no fixed SL/TP).
+    result["daily_loss_gate"] = "NOT_APPLIED"
+    if True:
         # The bot's 1x allocation counts only positions owned by either strategy.
         # Manual positions still consume available account margin but do not
         # consume bot-owned gross allocation and are never modified.
