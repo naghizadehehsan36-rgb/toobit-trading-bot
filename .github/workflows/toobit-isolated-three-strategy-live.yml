@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   isolated-live:
+    if: github.ref == 'refs/heads/main'
     name: "${{ matrix.account }} / ${{ matrix.strategy }}"
     runs-on: ubuntu-latest
     timeout-minutes: 12
