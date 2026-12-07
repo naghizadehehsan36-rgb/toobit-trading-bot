@@ -1571,6 +1571,7 @@ class ToobitFuturesClient:
         max_slippage: Decimal | str = "0.003",
         enforce_daily_loss_limit: bool = True,
         require_isolated_margin: bool = True,
+        client_order_id: str | None = None,
     ) -> dict[str, Any]:
         """Submit one explicitly enabled IOC opening order and reconcile its final fill.
 
@@ -1688,7 +1689,11 @@ class ToobitFuturesClient:
             raise ToobitAPIError(
                 "Unmatched account TP/SL orders exist; refusing a new entry until reconciled"
             )
-        client_id = "bot-ioc-" + uuid.uuid4().hex[:24]
+        client_id = client_order_id or ("bot-ioc-" + uuid.uuid4().hex[:24])
+        if (not isinstance(client_id, str) or not client_id
+                or len(client_id) > 36
+                or any(not (ch.isalnum() or ch == "-") for ch in client_id)):
+            raise ValueError("client_order_id must be 1-36 alphanumeric/hyphen characters")
         body = {
             "symbol": symbol,
             "side": plan.exchange_side,
