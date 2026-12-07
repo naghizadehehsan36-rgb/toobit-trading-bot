@@ -254,6 +254,7 @@ def _recover_pending_strategy_orders(client: Any, state: dict[str, Any]) -> list
             order = client.get_regular_order(client_order_id=client_id)
             if order.get("clientOrderId") != client_id or order.get("status") not in {"FILLED", "CANCELED", "REJECTED"}:
                 raise RuntimeError(f"Pending Supertrend order remains ambiguous: {client_id}")
+            status = order.get("status")
         if order.get("type") != "LIMIT" or order.get("timeInForce") != "IOC":
             raise RuntimeError(f"Pending Supertrend order type mismatch: {client_id}")
         original = _d(order.get("origQty", "0"), "recovered original quantity")
