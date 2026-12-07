@@ -969,8 +969,8 @@ class ToobitFuturesClient:
         request_error = None
         response = None
         try:
-            response = self._request_v2_json(
-                "POST", "/api/v2/futures/algo-order", body
+            response = self._request(
+                "POST", "/api/v2/futures/algo-order", body, signed=True
             )
         except Exception as exc:
             request_error = exc
