@@ -62,7 +62,7 @@ def fetch_klines(symbol: str, start_ms: int, end_ms: int) -> list[list]:
         last = max(int(r[0]) for r in batch)
         next_cursor = last + INTERVAL_MS
         if next_cursor <= cursor:
-            raise RuntimeError("Kline pagination did not advance; refusing an infinite loop.")
+            raise RuntimeError(f"Kline pagination did not advance: cursor={cursor}, min_open={min(int(r[0]) for r in batch)}, max_open={last}, rows={len(batch)}, sample={batch[0][:2]!r}; refusing an infinite loop.")
         cursor = next_cursor
         if len(batch) < 1000:
             break
