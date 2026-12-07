@@ -16,7 +16,7 @@ on:
       end_date:
         description: "End date (UTC, YYYY-MM-DD)"
         required: true
-        default: "2026-12-01"
+        default: "2026-12-07"
         type: string
 
 permissions:
