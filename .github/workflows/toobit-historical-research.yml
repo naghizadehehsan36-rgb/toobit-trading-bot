@@ -1,0 +1,64 @@
+name: Toobit historical research data (read-only)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/toobit-historical-research.yml"
+      - "scripts/research/**"
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: "USDT-M perpetual contract"
+        required: true
+        default: "BTC-SWAP-USDT"
+        type: string
+      start_date:
+        description: "Start date (UTC, YYYY-MM-DD)"
+        required: true
+        default: "2020-01-01"
+        type: string
+      end_date:
+        description: "End date (UTC, YYYY-MM-DD)"
+        required: true
+        default: "2026-12-07"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toobit-historical-research-data
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Collect public Toobit hourly candles and funding history
+        run: |
+          python scripts/research/collect_toobit_history.py \
+            --symbol "${{ inputs.symbol || 'BTC-SWAP-USDT' }}" \
+            --start "${{ inputs.start_date || '2020-01-01' }}" \
+            --end "${{ inputs.end_date || '2026-12-07' }}" \
+            --out research-data
+
+      - name: Run B_balanced_3x backtest
+        run: python scripts/research/backtest_b_balanced_3x.py --data research-data
+
+      - name: Upload research dataset and backtest results
+        uses: actions/upload-artifact@v7
+        with:
+          name: toobit-research-btc-2020-2026
+          path: research-data/
+          retention-days: 30
+          if-no-files-found: error
