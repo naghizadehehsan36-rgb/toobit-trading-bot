@@ -1522,7 +1522,6 @@ class ToobitFuturesClient:
         planned_total_risk_usdt: Decimal | str | int | float | None,
         allow_live_order: bool = False, reconcile_timeout_seconds: float = 3.0,
         max_slippage: Decimal | str = "0.003",
-        strategy_profile: str | None = None,
     ) -> dict[str, Any]:
         """Submit one explicitly enabled IOC opening order and reconcile its final fill.
 
@@ -1532,10 +1531,6 @@ class ToobitFuturesClient:
         """
         if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_order is not True:
             raise ToobitAPIError("Live order gate is closed; explicit code and environment opt-in are both required")
-        if strategy_profile not in {None, "b_balanced_3x"}:
-            raise ValueError("unsupported strategy execution profile")
-        if strategy_profile == "b_balanced_3x" and symbol != "BTC-SWAP-USDT":
-            raise ToobitAPIError("B_balanced_3x is restricted to BTC-SWAP-USDT")
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
         normalized_side = side.upper() if isinstance(side, str) else ""
@@ -1551,19 +1546,18 @@ class ToobitFuturesClient:
         if not slip_cap.is_finite() or slip_cap <= 0 or slip_cap >= 1:
             raise ValueError("max_slippage must be positive and below 100%")
 
-        # Generic strategies retain the bot-wide daily gate. B_balanced_3x
-        # follows its own upstream policy and has no imported daily-loss cap.
-        if strategy_profile is None:
-            risk_timestamp_ms = int(time.time() * 1000)
-            daily_snapshot = self.get_daily_risk_snapshot(timestamp_ms=risk_timestamp_ms)
-            daily_state = update_daily_snapshot(
-                new_daily_state(utc_day_key(risk_timestamp_ms)), **daily_snapshot
+        # Recompute the account-wide UTC daily loss immediately before any
+        # opening-order preparation. Missing/partial account data fails closed.
+        risk_timestamp_ms = int(time.time() * 1000)
+        daily_snapshot = self.get_daily_risk_snapshot(timestamp_ms=risk_timestamp_ms)
+        daily_state = update_daily_snapshot(
+            new_daily_state(utc_day_key(risk_timestamp_ms)), **daily_snapshot
+        )
+        if daily_loss_limit_hit(daily_state, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT):
+            raise ToobitAPIError(
+                f"Daily loss limit reached ({DEFAULT_DAILY_LOSS_LIMIT} USDT); "
+                "new entries are blocked until next UTC day"
             )
-            if daily_loss_limit_hit(daily_state, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT):
-                raise ToobitAPIError(
-                    f"Daily loss limit reached ({DEFAULT_DAILY_LOSS_LIMIT} USDT); "
-                    "new entries are blocked until next UTC day"
-                )
 
         contract = self.get_contract(symbol)
         if contract.get("quoteAsset") != "USDT" or contract.get("inverse") is True:
@@ -1603,52 +1597,40 @@ class ToobitFuturesClient:
         if plan.limit_price < minimum_price or plan.limit_price > maximum_price:
             raise ToobitAPIError("IOC price is outside current exchange PRICE_FILTER bounds")
 
-        # B_balanced_3x has its own BTC-only subaccount. It ignores unrelated
-        # symbols/orders but refuses any pre-existing BTC position/order.
-        if strategy_profile == "b_balanced_3x":
-            positions = self.get_futures_positions(symbol=symbol)
-            open_positions = [
-                row for row in positions
-                if row.get("symbol") == symbol
-                and abs(Decimal(str(row.get("position", "0")))) > 0
-            ]
-            if open_positions:
-                raise ToobitAPIError("B_balanced_3x BTC position already exists; refusing duplicate entry")
-            existing_orders = self.get_open_regular_orders(symbol)
-            if len(existing_orders) >= 1000 or existing_orders:
-                raise ToobitAPIError("Existing BTC regular orders found; refusing B_balanced_3x entry")
-            if self.get_open_algo_orders(symbol, stop_category="STOP"):
-                raise ToobitAPIError("Existing BTC plan orders found; refusing B_balanced_3x entry")
-            if self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS"):
-                raise ToobitAPIError("Existing BTC TP/SL orders found; refusing B_balanced_3x entry")
-            orphan_protection = []
-        else:
-            # Other strategy profiles retain the pre-existing generic checks.
-            account = self.get_account_leverage(symbol)
-            if account.get("marginType") != "ISOLATED":
-                raise ToobitAPIError("IOC entry refused: account margin mode is not ISOLATED")
-            positions = self.get_futures_positions()
-            open_positions = [
-                row for row in positions
-                if abs(Decimal(str(row.get("position", "0")))) > 0
-            ]
-            same_symbol_positions = [row for row in open_positions if row.get("symbol") == symbol]
-            if any(row.get("side") != normalized_side for row in same_symbol_positions):
-                raise ToobitAPIError(
-                    f"An opposite-side position already exists for {symbol}; refusing to hedge the strategy position"
-                )
-            existing_orders = self.get_open_regular_orders()
-            if len(existing_orders) >= 1000:
-                raise ToobitAPIError("Open-order response reached API page limit; account state is ambiguous")
-            if existing_orders:
-                raise ToobitAPIError("Existing account regular orders found; refusing a new entry")
-            if self.get_open_algo_orders(stop_category="STOP"):
-                raise ToobitAPIError("Existing account conditional entry orders found; refusing a new entry")
-            protected_keys = {(row.get("symbol"), row.get("side")) for row in open_positions}
-            orphan_protection = [
-                order for order in self.get_open_algo_orders(stop_category="STOP_PROFIT_LOSS")
-                if (order.get("symbol"), order.get("positionSide")) not in protected_keys
-            ]
+        # Require isolated margin before any entry request.
+        account = self.get_account_leverage(symbol)
+        if account.get("marginType") != "ISOLATED":
+            raise ToobitAPIError("IOC entry refused: account margin mode is not ISOLATED")
+
+        # Enforce the shared account-wide position cap again immediately before
+        # submission. A position on this same symbol always blocks duplicate exposure.
+        positions = self.get_futures_positions()
+        open_positions = [
+            row for row in positions
+            if abs(Decimal(str(row.get("position", "0")))) > 0
+        ]
+        same_symbol_positions = [row for row in open_positions if row.get("symbol") == symbol]
+        if any(row.get("side") != normalized_side for row in same_symbol_positions):
+            raise ToobitAPIError(
+                f"An opposite-side position already exists for {symbol}; refusing to hedge the strategy position"
+            )
+
+        # Pending regular orders and STOP plan orders could independently
+        # create additional exposure, so keep the account-wide gate for them.
+        existing_orders = self.get_open_regular_orders()
+        if len(existing_orders) >= 1000:
+            raise ToobitAPIError("Open-order response reached API page limit; account state is ambiguous")
+        if existing_orders:
+            raise ToobitAPIError("Existing account regular orders found; refusing a new entry")
+        if self.get_open_algo_orders(stop_category="STOP"):
+            raise ToobitAPIError("Existing account conditional entry orders found; refusing a new entry")
+
+        # Existing TP/SL orders protecting current positions are expected.
+        protected_keys = {(row.get("symbol"), row.get("side")) for row in open_positions}
+        orphan_protection = [
+            order for order in self.get_open_algo_orders(stop_category="STOP_PROFIT_LOSS")
+            if (order.get("symbol"), order.get("positionSide")) not in protected_keys
+        ]
         if orphan_protection:
             raise ToobitAPIError(
                 "Unmatched account TP/SL orders exist; refusing a new entry until reconciled"
