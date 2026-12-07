@@ -630,12 +630,13 @@ def execute(
     runner = BBalancedRunner.load(state_path)
     latest = bars[-1]
     no_new_bar = bool(runner.last_bar_ts and latest.timestamp <= runner.last_bar_ts)
-    if runner.last_bar_ts and int((latest.timestamp - runner.last_bar_ts).total_seconds() * 1000) != INTERVAL_MS:
+    if not no_new_bar and runner.last_bar_ts and int((latest.timestamp - runner.last_bar_ts).total_seconds() * 1000) != INTERVAL_MS:
         raise RuntimeError("Missed or out-of-order B_balanced_3x hourly bar; fail-closed catch-up required")
 
     if not live_enabled or not allow_entries and not allow_exits:
         preview = BBalancedRunner.load(state_path)
         events = preview.tick(latest)
+        preview.save(state_path)
         return {
             "strategy_id": STRATEGY_ID, "mode": "PREVIEW_ONLY",
             "symbol": SYMBOL, "interval": "1h",
@@ -643,7 +644,7 @@ def execute(
             "close": latest.close, "last_rsi": preview.state.last_rsi_value,
             "position_state": preview.state.position_state,
             "events": events, "live_orders_allowed": False,
-            "source_rules": SOURCE_CONFIG,
+            "simulated_state_only": True, "source_rules": SOURCE_CONFIG,
         }
 
     if not allow_entries and runner.state.position_state == "pending_entry":
