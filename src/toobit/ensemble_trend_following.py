@@ -1,16 +1,14 @@
 """Ensemble Donchian Trend Following, matching the Toobit research specification."""
 from __future__ import annotations
 import os, time
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal
 from typing import Any
 
 from .client import ToobitFuturesClient
 from .market_data import ToobitMarketData
 from .portfolio import (
-    _open_positions, _find_position, _account_metrics, _gross_exposure,
-    _position_notional, _quantity_for_notional,
+    _open_positions, _account_metrics, _gross_exposure, _quantity_for_notional,
 )
-from .sizing import contract_quantity_rules
 from .supertrend_bollinger import TWELVE_HOURS_MS, pair_12h_into_daily
 from .ensemble_state import load_state, save_state
 
