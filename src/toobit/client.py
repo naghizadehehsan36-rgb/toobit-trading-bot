@@ -936,9 +936,17 @@ class ToobitFuturesClient:
         ]
         if len(matches) != 1 or Decimal(str(matches[0]["position"])) != qty:
             raise ToobitAPIError("Cannot place B_balanced_3x catastrophe stop: position quantity mismatch")
-        mark = self.get_mark_price(symbol)
-        if (normalized == "LONG" and price >= mark) or (normalized == "SHORT" and price <= mark):
-            raise ToobitAPIError("Catastrophe stop is on the wrong side of current Mark Price")
+        book, _rtt = self.get_order_book_snapshot(symbol, limit=5)
+        try:
+            executable_reference = Decimal(str(book["b"][0][0])) if normalized == "LONG" else Decimal(str(book["a"][0][0]))
+        except (KeyError, IndexError, TypeError, ValueError, ArithmeticError) as exc:
+            raise ToobitAPIError("Cannot verify current contract price for catastrophe trigger") from exc
+        if not executable_reference.is_finite() or executable_reference <= 0:
+            raise ToobitAPIError("Invalid contract-price reference for catastrophe trigger")
+        if (normalized == "LONG" and price >= executable_reference) or (
+            normalized == "SHORT" and price <= executable_reference
+        ):
+            raise ToobitAPIError("Catastrophe stop is on the wrong side of current CONTRACT_PRICE")
         contract = self.get_contract(symbol)
         minimum, step = contract_quantity_rules(contract)
         if qty < minimum or qty % step != 0:
