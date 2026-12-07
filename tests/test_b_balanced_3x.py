@@ -182,10 +182,17 @@ class BBalancedRuleTests(unittest.TestCase):
         load_builtin_strategies()
         self.assertIs(get_strategy_executor("b_balanced_3x"), execute)
 
-    def test_source_capital_minimum_is_not_replaced_by_global_risk_limit(self):
+    def test_strategy_scales_to_available_equity_without_arbitrary_capital_floor(self):
         self.assertEqual(SOURCE_CONFIG["allocation_pct"], 1.0)
-        self.assertEqual(SOURCE_CONFIG["min_required_usdt"], 100.0)
+        self.assertEqual(SOURCE_CONFIG["base_frac"], 2.0)
+        self.assertEqual(SOURCE_CONFIG["exchange_leverage"], 3)
+        self.assertNotIn("min_required_usdt", SOURCE_CONFIG)
         self.assertIsNone(SOURCE_CONFIG["max_cap_usdt"])
+
+    def test_small_account_notional_remains_proportional(self):
+        available = Decimal("13.61")
+        notional = available * Decimal(str(SOURCE_CONFIG["base_frac"]))
+        self.assertEqual(notional, Decimal("27.22"))
 
     def test_preview_does_not_process_the_same_closed_bar_twice(self):
         import os
