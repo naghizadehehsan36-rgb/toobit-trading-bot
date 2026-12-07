@@ -772,8 +772,38 @@ def execute(
         "not_traded_opportunities": [],
     }
 
-    entry_event = any(event.startswith("ENTRY_FILL") for event in events)
+    # A source entry signal is queued at the just-closed candle. The next
+    # candle has now begun; submit the live MARKET order in this cycle rather
+    # than waiting for that next candle to close (which would be one bar late).
+    pending_entry_signal = (
+        runner.state.position_state == "pending_entry"
+        and runner.state.pending_order is not None
+        and runner.state.pending_order.order_type == "entry"
+        and any(event.startswith("ENTRY_QUEUED") for event in events)
+    )
+    if pending_entry_signal:
+        pending = runner.state.pending_order
+        next_open_ts = latest.timestamp + timedelta(milliseconds=INTERVAL_MS)
+        runner.state.open_position = OpenPosition(
+            entry_bar_ts=next_open_ts,
+            entry_price=pending.intended_price,
+            actual_frac=pending.actual_frac,
+            alpha_stop_level=pending.intended_price * (1 - SOURCE_CONFIG["alpha_stop_pct"]),
+            catastrophe_stop_level=pending.intended_price * (1 - SOURCE_CONFIG["catastrophe_stop_pct"]),
+            hold_target=SOURCE_CONFIG["hold_bars"],
+            zone_id=pending.zone_id, zone_entry_number=pending.zone_entry_number,
+            entry_type=pending.entry_type, intended_entry_price=pending.intended_price,
+        )
+        runner.state.position_state = "open"
+        runner.state.pending_order = None
+
+    entry_event = any(event.startswith("ENTRY_FILL") for event in events) or pending_entry_signal
     exit_event = any(event.startswith("TRADE_CLOSE") for event in events)
+    pending_exit_signal = (
+        runner.state.position_state == "pending_exit"
+        and runner.state.pending_order is not None
+        and runner.state.pending_order.order_type == "exit"
+    )
     if entry_event:
         if not allow_entries:
             report["not_traded_opportunities"].append({"symbol": SYMBOL, "reason": "entry permission disabled"})
@@ -813,7 +843,7 @@ def execute(
                 )
             equity = available
             notional = equity * D(str(SOURCE_CONFIG["base_frac"]))
-            ref_price = D(str(latest.open))
+            ref_price = D(str(latest.close))
             try:
                 qty = _quantity_for_notional(api, notional, ref_price)
                 api.configure_strategy_leverage(SYMBOL, SOURCE_CONFIG["exchange_leverage"], notional)
@@ -1000,32 +1030,49 @@ def execute(
                         "symbol": SYMBOL,
                         "reason": f"Entry not completed: {type(exc).__name__}: {str(exc)[:180]}",
                     })
-    if exit_event and allow_exits:
+    if (exit_event or pending_exit_signal) and allow_exits:
+        pending_reason = (
+            runner.state.pending_order.reason
+            if pending_exit_signal and runner.state.pending_order else None
+        )
         close = api.close_b_balanced_market_position(SYMBOL, require_catastrophe_stop=True)
+        actual_exit = D(str(close.get("averageFillPrice", "0")))
+        if not actual_exit.is_finite() or actual_exit <= 0:
+            raise ToobitAPIError("B_balanced_3x close has no verified average fill price")
+        if pending_exit_signal:
+            pos = runner.state.open_position
+            if pos is None:
+                raise RuntimeError("B_balanced_3x pending exit has no owned open position")
+            exit_ts = latest.timestamp + timedelta(milliseconds=INTERVAL_MS)
+            synthetic = MarketBar(
+                exit_ts, float(actual_exit), float(actual_exit), float(actual_exit),
+                float(actual_exit), 0.0,
+            )
+            runner._close_position(synthetic, float(actual_exit), pending_reason or "strategy_exit", [])
         report["closed_positions"].append({
             "symbol": SYMBOL, "side": "LONG", "exchange_result": close,
-            "exit_reason": next((x for x in events if x.startswith("TRADE_CLOSE")), "strategy_exit"),
+            "exit_reason": pending_reason or next(
+                (x for x in events if x.startswith("TRADE_CLOSE")), "strategy_exit"
+            ),
         })
         if runner.trades:
             trade = runner.trades[-1]
-            actual_exit = D(str(close.get("averageFillPrice", "0")))
-            if actual_exit.is_finite() and actual_exit > 0:
-                intended_exit = D(str(trade.exit_price))
-                actual_entry = D(str(trade.realized_fill_price))
-                trade.exit_slippage = float(
-                    (actual_exit - intended_exit) / intended_exit if intended_exit > 0 else D("0")
-                )
-                trade.exit_price = float(actual_exit)
-                trade.exit_fill_ts = datetime.now(timezone.utc).isoformat()
-                trade.gross_pnl = float(
-                    (actual_exit - actual_entry) / actual_entry * D(str(trade.actual_frac))
-                )
-                trade.net_pnl = trade.gross_pnl + trade.funding_pnl + trade.cost_pnl
+            intended_exit = D(str(trade.exit_price))
+            actual_entry = D(str(trade.realized_fill_price))
+            trade.exit_slippage = float(
+                (actual_exit - intended_exit) / intended_exit if intended_exit > 0 else D("0")
+            )
+            trade.exit_price = float(actual_exit)
+            trade.exit_fill_ts = datetime.now(timezone.utc).isoformat()
+            trade.gross_pnl = float(
+                (actual_exit - actual_entry) / actual_entry * D(str(trade.actual_frac))
+            )
+            trade.net_pnl = trade.gross_pnl + trade.funding_pnl + trade.cost_pnl
         runner.state.open_position = None
         runner.state.position_state = "flat"
         runner.state.pending_order = None
         execution["stop_order_id"] = None
-    elif exit_event and not allow_exits:
+    elif (exit_event or pending_exit_signal) and not allow_exits:
         raise RuntimeError("B_balanced_3x exit event occurred while exits are disabled")
 
     runner.save(state_path)
