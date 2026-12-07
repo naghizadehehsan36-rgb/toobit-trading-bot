@@ -88,9 +88,11 @@ jobs:
                   live_positions = []
                   for row in positions:
                       qty = Decimal(str(row.get("position", "0")))
-                      if not qty.is_finite() or qty < 0:
+                      if not qty.is_finite():
                           raise RuntimeError("Exchange returned an invalid position quantity")
-                      if qty > 0:
+                      # Toobit identifies direction in the separate side field; tolerate
+                      # either signed or unsigned quantity representations.
+                      if abs(qty) > 0:
                           live_positions.append(row)
 
                   print("Authenticated Futures read: OK")
