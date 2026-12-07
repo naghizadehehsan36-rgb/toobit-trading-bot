@@ -85,6 +85,7 @@ class OpenPosition:
     max_adverse: float = 0.0
     quantity_contracts: str = "0"
     funding_pnl_usdt: float = 0.0
+    intended_entry_price: float | None = None
 
 
 @dataclass
@@ -345,7 +346,7 @@ class BBalancedRunner:
                 catastrophe_stop_level=price * (1 - SOURCE_CONFIG["catastrophe_stop_pct"]),
                 hold_target=SOURCE_CONFIG["hold_bars"],
                 zone_id=order.zone_id, zone_entry_number=order.zone_entry_number,
-                entry_type=order.entry_type,
+                entry_type=order.entry_type, intended_entry_price=price,
             )
             self.state.position_state = "open"
             self.state.current_trade_funding = 0.0
@@ -576,6 +577,7 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
             hold_target=SOURCE_CONFIG["hold_bars"],
             zone_id=pending.zone_id, zone_entry_number=pending.zone_entry_number,
             entry_type=pending.entry_type, quantity_contracts=str(actual_qty),
+            intended_entry_price=pending.intended_price,
         )
         runner.state.position_state = "open"
         runner.state.pending_order = None
@@ -736,6 +738,7 @@ def execute(
                     zone_id=trade.zone_id,
                     zone_entry_number=trade.zone_entry_number,
                     entry_type=trade.entry_type,
+                    intended_entry_price=trade.intended_entry_price,
                 )
             equity = available
             notional = equity * D(str(SOURCE_CONFIG["base_frac"]))
@@ -761,6 +764,15 @@ def execute(
                 pos.entry_price = float(actual_entry)
                 pos.quantity_contracts = str(actual_qty)
                 pos.actual_frac = float(notional / equity)
+                if exit_event and runner.trades:
+                    # In the source runner a same-candle wick can close the
+                    # simulated position immediately after ENTRY_FILL.
+                    same_bar_trade = runner.trades[-1]
+                    same_bar_trade.realized_fill_price = float(actual_entry)
+                    intended = same_bar_trade.intended_entry_price
+                    same_bar_trade.entry_slippage = (
+                        (float(actual_entry) - intended) / intended if intended else 0.0
+                    )
                 pos.alpha_stop_level = float(actual_entry * D("0.9875"))
                 pos.catastrophe_stop_level = float(actual_entry * D("0.975"))
                 protected = api.place_b_balanced_catastrophe_stop(
@@ -829,6 +841,21 @@ def execute(
             "symbol": SYMBOL, "side": "LONG", "exchange_result": close,
             "exit_reason": next((x for x in events if x.startswith("TRADE_CLOSE")), "strategy_exit"),
         })
+        if runner.trades:
+            trade = runner.trades[-1]
+            actual_exit = D(str(close.get("averageFillPrice", "0")))
+            if actual_exit.is_finite() and actual_exit > 0:
+                intended_exit = D(str(trade.exit_price))
+                actual_entry = D(str(trade.realized_fill_price))
+                trade.exit_slippage = float(
+                    (actual_exit - intended_exit) / intended_exit if intended_exit > 0 else D("0")
+                )
+                trade.exit_price = float(actual_exit)
+                trade.exit_fill_ts = datetime.now(timezone.utc).isoformat()
+                trade.gross_pnl = float(
+                    (actual_exit - actual_entry) / actual_entry * D(str(trade.actual_frac))
+                )
+                trade.net_pnl = trade.gross_pnl + trade.funding_pnl + trade.cost_pnl
         runner.state.open_position = None
         runner.state.position_state = "flat"
         runner.state.pending_order = None
