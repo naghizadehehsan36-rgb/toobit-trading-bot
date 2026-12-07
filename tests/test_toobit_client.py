@@ -442,7 +442,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
         import os
         from unittest.mock import patch
         self.client.get_contract = Mock(return_value={
-            "contractMultiplier": "1",
+            "contractMultiplier": "1", "minTradePrecision": "0.001",
             "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"}],
         })
         self.client.get_account_leverage = Mock(return_value={"leverage": "3", "marginType": "CROSS"})
