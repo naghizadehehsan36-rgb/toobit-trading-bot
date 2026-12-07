@@ -1,0 +1,91 @@
+"""Run one strategy against exactly one verified Toobit subaccount (preview only).
+
+This entry point deliberately refuses live mutations. It establishes the
+account-to-strategy process boundary before the live executors are certified.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from decimal import Decimal
+
+from toobit.client import ToobitFuturesClient
+from toobit.strategies import load_builtin_strategies
+from toobit.strategies.registry import get_strategy_executor, list_strategies
+
+EXPECTED = {
+    "ST_BB": {"user_id": "298058271", "strategy_id": "supertrend_bollinger"},
+    "DONCHIAN": {"user_id": "129879917", "strategy_id": "ensemble_trend_following"},
+    "B_BALANCED": {"user_id": "56479424", "strategy_id": "b_balanced_3x"},
+}
+
+
+def encode(value):
+    if isinstance(value, Decimal):
+        return str(value)
+    raise TypeError(f"Unsupported JSON value: {type(value).__name__}")
+
+
+def main() -> int:
+    account = os.environ.get("TOOBIT_ACCOUNT_LABEL", "").strip()
+    if account not in EXPECTED:
+        raise SystemExit("Unknown or missing TOOBIT_ACCOUNT_LABEL")
+    expected = EXPECTED[account]
+    strategy_id = os.environ.get("TOOBIT_STRATEGY_ID", "").strip()
+    if strategy_id != expected["strategy_id"]:
+        raise SystemExit(f"Account/strategy mismatch: {account} cannot run {strategy_id!r}")
+    if not os.environ.get("TOOBIT_API_KEY") or not os.environ.get("TOOBIT_API_SECRET"):
+        raise SystemExit(f"Credentials missing for {account}")
+
+    # This runner is intentionally preview-only until each original strategy
+    # executor has passed independent account/state/order-ownership certification.
+    if os.environ.get("TOOBIT_LIVE_TRADING_ENABLED", "").lower() == "true":
+        raise SystemExit("Live trading is prohibited by the isolated preview runner")
+
+    client = ToobitFuturesClient(
+        api_key=os.environ["TOOBIT_API_KEY"],
+        api_secret=os.environ["TOOBIT_API_SECRET"],
+    )
+    identity = client._request("GET", "/api/v2/user/query-api", signed=True)
+    data = identity.get("data") if isinstance(identity, dict) else None
+    actual_user_id = str((data or {}).get("userId", "")).strip()
+    if identity.get("code") != 200 or actual_user_id != expected["user_id"]:
+        raise SystemExit(
+            f"FAIL-CLOSED: {account} API identity mismatch; expected configured account "
+            f"{expected['user_id']}, received {actual_user_id or 'missing'}"
+        )
+
+    report = {
+        "account": account,
+        "user_id": actual_user_id,
+        "strategy_id": strategy_id,
+        "mode": "PREVIEW_ONLY",
+        "live_orders_allowed": False,
+    }
+    load_builtin_strategies()
+    if strategy_id not in list_strategies():
+        report.update({
+            "mode": "BLOCKED_NOT_IMPLEMENTED",
+            "reason": "No live/preview executor is registered for this strategy yet.",
+        })
+        print(json.dumps(report, sort_keys=True))
+        return 0
+
+    state_path = os.environ.get(
+        "TOOBIT_STRATEGY_STATE_PATH",
+        f".state/{account.lower()}/{strategy_id}.json",
+    )
+    Path(state_path).parent.mkdir(parents=True, exist_ok=True)
+    os.environ["TOOBIT_STRATEGY_STATE_PATH"] = state_path
+    executor = get_strategy_executor(strategy_id)
+    result = executor(client, allow_entries=False, allow_exits=False)
+    report["strategy_report"] = result
+    report["state_path"] = state_path
+    print(json.dumps(report, default=encode, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
