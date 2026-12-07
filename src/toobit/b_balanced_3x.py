@@ -531,7 +531,7 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
     if execution.get("halted"):
         raise ToobitAPIError(f"B_balanced_3x is halted: {execution.get('halt_reason')}")
     if not rows:
-        if runner.state.position_state == "open" and runner.state.open_position:
+        if runner.state.position_state in {"open", "pending_exit"} and runner.state.open_position:
             # The exchange-side catastrophe order or a manual action closed it
             # while the runner was offline. Reconcile flat before new risk.
             pos = runner.state.open_position
@@ -552,11 +552,30 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
                 )
                 if not isinstance(result, dict) or result.get("data", {}).get("status") != "ORDER_CANCELED":
                     raise ToobitAPIError("Could not cancel orphan B_balanced_3x catastrophe stop")
-        if runner.state.position_state == "open":
+        if runner.state.position_state in {"open", "pending_exit"}:
             raise ToobitAPIError("B_balanced_3x runner/exchange position reconciliation failed")
         return {"exchange_position": "FLAT", "stop_count": 0}
     row = rows[0]
-    if runner.state.position_state != "open" or runner.state.open_position is None:
+    if runner.state.position_state == "pending_entry" and runner.state.pending_order:
+        # A process may have stopped after Toobit filled the MARKET entry but
+        # before the local state was advanced. Recover only this known pending
+        # B strategy entry, on its dedicated BTC-only account.
+        pending = runner.state.pending_order
+        actual_qty = D(str(row["position"]))
+        actual_entry = D(str(row["avgPrice"]))
+        runner.state.open_position = OpenPosition(
+            entry_bar_ts=runner.last_bar_ts or datetime.now(timezone.utc),
+            entry_price=float(actual_entry), actual_frac=float(pending.actual_frac),
+            alpha_stop_level=float(actual_entry * D("0.9875")),
+            catastrophe_stop_level=float(actual_entry * D("0.975")),
+            hold_target=SOURCE_CONFIG["hold_bars"],
+            zone_id=pending.zone_id, zone_entry_number=pending.zone_entry_number,
+            entry_type=pending.entry_type, quantity_contracts=str(actual_qty),
+        )
+        runner.state.position_state = "open"
+        runner.state.pending_order = None
+        runner.state.current_trade_funding = 0.0
+    if runner.state.position_state not in {"open", "pending_exit"} or runner.state.open_position is None:
         raise ToobitAPIError("BTC position exists without B_balanced_3x ownership state; left untouched")
     qty = D(str(row["position"]))
     expected = D(str(runner.state.open_position.quantity_contracts))
@@ -607,14 +626,7 @@ def execute(
         }
     runner = BBalancedRunner.load(state_path)
     latest = bars[-1]
-    if runner.last_bar_ts and latest.timestamp <= runner.last_bar_ts:
-        return {
-            "strategy_id": STRATEGY_ID, "mode": "NO_NEW_CLOSED_BAR",
-            "symbol": SYMBOL, "last_processed_bar": _iso(runner.last_bar_ts),
-            "position_state": runner.state.position_state,
-            "last_rsi": runner.state.last_rsi_value,
-            "live_orders_allowed": live_enabled,
-        }
+    no_new_bar = bool(runner.last_bar_ts and latest.timestamp <= runner.last_bar_ts)
     if runner.last_bar_ts and int((latest.timestamp - runner.last_bar_ts).total_seconds() * 1000) != INTERVAL_MS:
         raise RuntimeError("Missed or out-of-order B_balanced_3x hourly bar; fail-closed catch-up required")
 
@@ -648,6 +660,16 @@ def execute(
     if execution.get("halted"):
         raise RuntimeError(f"B_balanced_3x execution halted: {execution.get('halt_reason')}")
     reconciliation = _live_reconcile(api, runner, execution)
+    if no_new_bar:
+        runner.save(state_path)
+        _save_execution_state(exec_path, execution)
+        return {
+            "strategy_id": STRATEGY_ID, "mode": "NO_NEW_CLOSED_BAR",
+            "symbol": SYMBOL, "last_processed_bar": _iso(runner.last_bar_ts),
+            "position_state": runner.state.position_state,
+            "last_rsi": runner.state.last_rsi_value,
+            "reconciliation": reconciliation, "live_orders_allowed": live_enabled,
+        }
     available = _account_available(api)
     funding_rate = _funding_rate_for_bar(api, latest, available) if runner.state.position_state == "open" else 0.0
     events = runner.tick(latest, funding_rate)
