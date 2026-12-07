@@ -446,6 +446,11 @@ class ToobitFuturesClientTests(unittest.TestCase):
             "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"}],
         })
         self.client.get_account_leverage = Mock(return_value={"leverage": "3", "marginType": "CROSS"})
+        self.client.get_mark_price = Mock(return_value=Decimal("100"))
+        self.client.get_risk_limits = Mock(return_value=[
+            {"level": 1, "quantity": "1000", "maxLeverage": 20,
+             "initialMargin": "0.05", "maintainMargin": "0.01"},
+        ])
         self.client.get_futures_positions = Mock(return_value=[])
         self.client.get_open_regular_orders = Mock(return_value=[])
         self.client.get_open_algo_orders = Mock(return_value=[])
