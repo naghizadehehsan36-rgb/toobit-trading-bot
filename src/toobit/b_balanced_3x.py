@@ -897,6 +897,30 @@ def execute(
                     ) from reconcile_error
                 if current:
                     try:
+                        # Cancel any remaining BTC entry order before flattening
+                        # a partial fill; never leave an unfilled remainder live.
+                        pending_orders = api.get_open_regular_orders(SYMBOL)
+                        for pending in pending_orders:
+                            if not pending.get("orderId"):
+                                raise ToobitAPIError("Open BTC order lacks orderId during partial-entry recovery")
+                            api.cancel_regular_order(order_id=str(pending["orderId"]))
+                        remaining_orders = api.get_open_regular_orders(SYMBOL)
+                        if remaining_orders:
+                            qty_live = D(str(current[0]["position"]))
+                            entry_live = D(str(current[0]["avgPrice"]))
+                            try:
+                                protected = api.place_b_balanced_catastrophe_stop(
+                                    SYMBOL, "LONG", qty_live, entry_live * D("0.975")
+                                )
+                                execution["stop_order_id"] = protected["order"].get("orderId")
+                            finally:
+                                execution["halted"] = True
+                                execution["halt_reason"] = (
+                                    "BTC entry remainder cancellation is unconfirmed; "
+                                    "position is halted for manual reconciliation"
+                                )
+                                _save_execution_state(exec_path, execution)
+                            raise RuntimeError(execution["halt_reason"])
                         emergency = api.close_b_balanced_market_position(
                             SYMBOL, require_catastrophe_stop=False
                         )
