@@ -4,11 +4,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: toobit-live-preflight-\${{ github.run_id }}
+  group: toobit-live-preflight-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   account-preflight:
-    name: "\${{ matrix.account }} / read-only preflight"
+    name: "${{ matrix.account }} / read-only preflight"
     runs-on: ubuntu-latest
     timeout-minutes: 12
     strategy:
@@ -45,18 +45,18 @@ jobs:
       - name: Run read-only identity, account, sizing and market-data preflight
         env:
           PYTHONPATH: src
-          TOOBIT_ACCOUNT_LABEL: \${{ matrix.account }}
-          TOOBIT_STRATEGY_ID: \${{ matrix.strategy }}
-          TOOBIT_API_KEY: \${{ secrets[matrix.api_key_secret] }}
-          TOOBIT_API_SECRET: \${{ secrets[matrix.secret_key_secret] }}
+          TOOBIT_ACCOUNT_LABEL: ${{ matrix.account }}
+          TOOBIT_STRATEGY_ID: ${{ matrix.strategy }}
+          TOOBIT_API_KEY: ${{ secrets[matrix.api_key_secret] }}
+          TOOBIT_API_SECRET: ${{ secrets[matrix.secret_key_secret] }}
           TOOBIT_LIVE_TRADING_ENABLED: "false"
           TOOBIT_AUTO_ENTRY_ENABLED: "false"
-          TOOBIT_PREFLIGHT_REPORT_PATH: reports/preflight-\${{ matrix.account }}.json
+          TOOBIT_PREFLIGHT_REPORT_PATH: reports/preflight-${{ matrix.account }}.json
         run: python scripts/run_isolated_strategy_preflight.py
       - name: Upload account-specific preflight report
         if: always() && hashFiles('reports/**') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: toobit-live-preflight-\${{ matrix.account }}-\${{ github.run_id }}
+          name: toobit-live-preflight-${{ matrix.account }}-${{ github.run_id }}
           path: reports/
           retention-days: 30
