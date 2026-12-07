@@ -132,7 +132,17 @@ def _recover_pending_orders(client: Any, state: dict, path: str) -> list[dict[st
             order=client.get_regular_order(client_order_id=client_id)
             if order.get("clientOrderId")!=client_id or order.get("status") not in {"FILLED","CANCELED","REJECTED"}:
                 raise RuntimeError(f"Pending Donchian order remains ambiguous: {client_id}")
+        if order.get("type")!="LIMIT" or order.get("timeInForce")!="IOC":
+            raise RuntimeError(f"Pending Donchian order type mismatch: {client_id}")
+        original=_dec(order.get("origQty","0"),"recovered original quantity")
         executed=_dec(order.get("executedQty","0"),"recovered executed quantity")
+        expected=_dec(pending.get("quantity_contracts","0"),"pending quantity")
+        if original!=expected or executed<0 or executed>original:
+            raise RuntimeError(f"Pending Donchian order quantity mismatch: {client_id}")
+        if order.get("status")=="FILLED" and executed!=original:
+            raise RuntimeError(f"Filled Donchian order quantity is inconsistent: {client_id}")
+        if executed>0 and _dec(order.get("avgPrice","0"),"recovered average price")<=0:
+            raise RuntimeError(f"Pending Donchian order fill price is invalid: {client_id}")
         if executed>0:
             rows=_open_positions(client)
             matches=[row for row in rows if row.get("symbol")==pending["symbol"] and row.get("side")==pending["side"]]
