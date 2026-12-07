@@ -162,6 +162,12 @@ class BBalancedRuleTests(unittest.TestCase):
             _live_reconcile(client, runner, execution)
         client.place_b_balanced_catastrophe_stop.assert_not_called()
 
+    def test_builtin_loader_registers_b_balanced_as_an_independent_executor(self):
+        from toobit.strategies import load_builtin_strategies
+        from toobit.strategies.registry import get_strategy_executor
+        load_builtin_strategies()
+        self.assertIs(get_strategy_executor("b_balanced_3x"), execute)
+
     def test_source_capital_minimum_is_not_replaced_by_global_risk_limit(self):
         self.assertEqual(SOURCE_CONFIG["allocation_pct"], 1.0)
         self.assertEqual(SOURCE_CONFIG["min_required_usdt"], 100.0)
