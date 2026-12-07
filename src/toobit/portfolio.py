@@ -254,7 +254,17 @@ def _recover_pending_strategy_orders(client: Any, state: dict[str, Any]) -> list
             order = client.get_regular_order(client_order_id=client_id)
             if order.get("clientOrderId") != client_id or order.get("status") not in {"FILLED", "CANCELED", "REJECTED"}:
                 raise RuntimeError(f"Pending Supertrend order remains ambiguous: {client_id}")
+        if order.get("type") != "LIMIT" or order.get("timeInForce") != "IOC":
+            raise RuntimeError(f"Pending Supertrend order type mismatch: {client_id}")
+        original = _d(order.get("origQty", "0"), "recovered original quantity")
         executed = _d(order.get("executedQty", "0"), "recovered executed quantity")
+        expected = _d(pending.get("quantity_contracts", "0"), "pending quantity")
+        if original != expected or executed < 0 or executed > original:
+            raise RuntimeError(f"Pending Supertrend order quantity mismatch: {client_id}")
+        if status == "FILLED" and executed != original:
+            raise RuntimeError(f"Filled Supertrend order quantity is inconsistent: {client_id}")
+        if executed > 0 and _d(order.get("avgPrice", "0"), "recovered average price") <= 0:
+            raise RuntimeError(f"Pending Supertrend order fill price is invalid: {client_id}")
         if executed > 0:
             rows = _open_positions(client)
             matches = [row for row in rows if row.get("symbol") == pending["symbol"] and row.get("side") == "LONG"]
