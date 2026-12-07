@@ -79,6 +79,10 @@ def main() -> int:
         "TOOBIT_STRATEGY_STATE_PATH",
         f".state/{account.lower()}/{strategy_id}.json",
     )
+    # B_balanced_3x preview has a separate shadow-state file. It must never
+    # be mistaken for live ownership state by a future live executor.
+    if strategy_id == "b_balanced_3x":
+        state_path = f".state/{account.lower()}/preview_b_balanced_3x.json"
     Path(state_path).parent.mkdir(parents=True, exist_ok=True)
     os.environ["TOOBIT_STRATEGY_STATE_PATH"] = state_path
     # Set only this strategy's canonical state path. Never alias another
@@ -94,7 +98,7 @@ def main() -> int:
     )
     if strategy_id == "b_balanced_3x":
         os.environ["TOOBIT_B_BALANCED_EXECUTION_STATE_PATH"] = (
-            f".state/{account.lower()}/b_balanced_execution.json"
+            f".state/{account.lower()}/preview_b_balanced_execution.json"
         )
 
     executor = get_strategy_executor(strategy_id)
