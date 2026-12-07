@@ -108,20 +108,53 @@ def _gross_exposure(client: Any, positions: list[dict[str, Any]]) -> Decimal:
 
 
 def _bot_managed_positions(positions, *, supertrend_state=None, ensemble_state=None):
-    """Filter exchange positions to those owned by either bot strategy."""
-    if supertrend_state is None:
-        super_path = (os.getenv("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH") or
-                      os.getenv("TOOBIT_STRATEGY_STATE_PATH") or STATE_PATH_DEFAULT)
-        supertrend_state = load_strategy_state(super_path)
-    if ensemble_state is None:
-        from .ensemble_state import load_state as load_ensemble_state
-        ensemble_path = (os.getenv("TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH") or
-                         ".state/strategies/ensemble_trend_following.json")
-        ensemble_state = load_ensemble_state(ensemble_path)
-    owned_keys = set(supertrend_state.get("positions", {}))
-    owned_keys.update(ensemble_state.get("positions", {}))
-    return [row for row in positions if str(row["symbol"]) + "|" + str(row["side"]).upper() in owned_keys]
+    """Return only positions owned by the active strategy/account.
 
+    The legacy dual-account mode may explicitly request both states. In the
+    isolated three-subaccount runner, TOOBIT_STRATEGY_ID selects exactly one
+    owner namespace; the other strategy's state is never loaded or counted.
+    """
+    active_strategy = os.getenv("TOOBIT_STRATEGY_ID", "").strip()
+    if active_strategy == "supertrend_bollinger":
+        if supertrend_state is None:
+            super_path = (
+                os.getenv("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH")
+                or os.getenv("TOOBIT_STRATEGY_STATE_PATH")
+                or STATE_PATH_DEFAULT
+            )
+            supertrend_state = load_strategy_state(super_path)
+        owned_keys = set(supertrend_state.get("positions", {}))
+    elif active_strategy == "ensemble_trend_following":
+        if ensemble_state is None:
+            from .ensemble_state import load_state as load_ensemble_state
+            ensemble_path = (
+                os.getenv("TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH")
+                or os.getenv("TOOBIT_STRATEGY_STATE_PATH")
+                or ".state/strategies/ensemble_trend_following.json"
+            )
+            ensemble_state = load_ensemble_state(ensemble_path)
+        owned_keys = set(ensemble_state.get("positions", {}))
+    else:
+        if supertrend_state is None:
+            super_path = (
+                os.getenv("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH")
+                or os.getenv("TOOBIT_STRATEGY_STATE_PATH")
+                or STATE_PATH_DEFAULT
+            )
+            supertrend_state = load_strategy_state(super_path)
+        if ensemble_state is None:
+            from .ensemble_state import load_state as load_ensemble_state
+            ensemble_path = (
+                os.getenv("TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH")
+                or ".state/strategies/ensemble_trend_following.json"
+            )
+            ensemble_state = load_ensemble_state(ensemble_path)
+        owned_keys = set(supertrend_state.get("positions", {}))
+        owned_keys.update(ensemble_state.get("positions", {}))
+    return [
+        row for row in positions
+        if str(row["symbol"]) + "|" + str(row["side"]).upper() in owned_keys
+    ]
 
 def _bot_gross_exposure(client, positions, *, supertrend_state=None, ensemble_state=None):
     """Gross notional for bot-owned positions only."""
