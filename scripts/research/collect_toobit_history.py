@@ -71,46 +71,19 @@ def fetch_klines(symbol: str, start_ms: int, end_ms: int) -> list[list]:
     return [rows[k] for k in sorted(rows) if start_ms <= k <= end_ms]
 
 
-def fetch_funding(symbol: str, max_pages: int = 100) -> tuple[list[dict], str]:
-    """Page backward by funding record ID using Toobit's fromId/endId range."""
-    collected: dict[str, dict] = {}
-    end_id = None
-    status = "complete_until_api_exhaustion"
-    for page in range(max_pages):
-        params = {"symbol": symbol, "fromId": 1, "limit": 1000}
-        if end_id is not None:
-            params["endId"] = end_id
-        payload = get_json(FUNDING_PATH, params)
-        if not isinstance(payload, list):
-            return list(collected.values()), f"unexpected_response:{str(payload)[:160]}"
-        batch = [x for x in payload if isinstance(x, dict) and x.get("id") is not None]
-        if not batch:
-            break
-        for row in batch:
-            collected[str(row["id"])] = row
-        ids = []
-        for row in batch:
-            try:
-                ids.append(int(row["id"]))
-            except (TypeError, ValueError):
-                pass
-        if not ids:
-            status = "pagination_stopped_non_numeric_ids"
-            break
-        oldest = min(ids)
-        if end_id is not None and oldest >= int(end_id):
-            status = "pagination_did_not_move_older"
-            break
-        if oldest <= 1:
-            break
-        end_id = oldest - 1
-        if len(batch) < 1000:
-            break
-        time.sleep(0.12)
-    else:
-        status = f"page_limit_reached_{max_pages}"
-    rows = list(collected.values())
+def fetch_funding(symbol: str, max_pages: int = 1) -> tuple[list[dict], str]:
+    """Fetch the latest 1,000 Toobit funding settlements.
+
+    Toobit's public endpoint returned a bounded recent page; ID-based historical
+    pagination did not advance reliably in the live test. Keep the bounded page
+    and expose its exact coverage rather than fabricating historical funding.
+    """
+    payload = get_json(FUNDING_PATH, {"symbol": symbol, "limit": 1000})
+    if not isinstance(payload, list):
+        raise RuntimeError(f"Unexpected funding response: {str(payload)[:500]}")
+    rows = [x for x in payload if isinstance(x, dict) and x.get("id") is not None]
     rows.sort(key=lambda x: int(x.get("settleTime", 0)))
+    status = "latest_page_only" if len(rows) >= 1000 else "available_records_exhausted"
     return rows, status
 
 
@@ -168,6 +141,8 @@ def main() -> None:
         "last_candle_utc": datetime.fromtimestamp(times[-1] / 1000, timezone.utc).isoformat(),
         "candle_count": len(candles), "hourly_gaps": gaps,
         "funding_records": len(funding_rows), "funding_pagination_status": funding_status,
+        "funding_first_settle_utc": datetime.fromtimestamp(int(funding_rows[0]["settle_time_ms"]) / 1000, timezone.utc).isoformat() if funding_rows else None,
+        "funding_last_settle_utc": datetime.fromtimestamp(int(funding_rows[-1]["settle_time_ms"]) / 1000, timezone.utc).isoformat() if funding_rows else None,
         "warnings": [
             "Historical candles and funding are collected for a separate, code-faithful research backtest.",
             "Funding coverage must be checked against the requested candle interval before net-PnL claims.",
