@@ -601,11 +601,42 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
         raise ToobitAPIError("Duplicate B_balanced_3x catastrophe orders; manual reconciliation required")
     if not correct:
         if stops:
-            raise ToobitAPIError("Unexpected B_balanced_3x stop parameters; refusing to replace blindly")
-        placed = client.place_b_balanced_catastrophe_stop(
-            SYMBOL, "LONG", qty, D(str(pos.catastrophe_stop_level))
-        )
-        execution["stop_order_id"] = placed["order"].get("orderId")
+            raise ToobitAPIError("Unexpected B_balanced_3x stop parameters; manual reconciliation required")
+        try:
+            placed = client.place_b_balanced_catastrophe_stop(
+                SYMBOL, "LONG", qty, D(str(pos.catastrophe_stop_level))
+            )
+            pos.catastrophe_stop_level = float(placed["effectiveStopPrice"])
+            execution["stop_order_id"] = placed["order"].get("orderId")
+        except Exception as stop_error:
+            try:
+                close = client.close_b_balanced_market_position(
+                    SYMBOL, require_catastrophe_stop=False
+                )
+                actual_exit = D(str(close.get("averageFillPrice", "0")))
+                fill = float(actual_exit) if actual_exit.is_finite() and actual_exit > 0 else pos.catastrophe_stop_level
+                synthetic = MarketBar(
+                    runner.last_bar_ts or datetime.now(timezone.utc),
+                    pos.entry_price, pos.entry_price, pos.catastrophe_stop_level,
+                    fill, 0.0,
+                )
+                runner._close_position(synthetic, fill, "emergency_close_missing_catastrophe_stop", [])
+                execution["stop_order_id"] = None
+                return {"exchange_position": "FLAT", "stop_count": 0,
+                        "emergency_close": close, "stop_error": str(stop_error)}
+            except Exception as close_error:
+                execution["halted"] = True
+                execution["halt_reason"] = (
+                    f"catastrophe stop missing and emergency close failed: {close_error}; "
+                    f"stop_error={stop_error}"
+                )
+                _save_execution_state(
+                    os.getenv("TOOBIT_B_BALANCED_EXECUTION_STATE_PATH", EXECUTION_STATE_PATH_DEFAULT),
+                    execution,
+                )
+                raise ToobitAPIError(
+                    "CRITICAL: B_balanced_3x has unprotected BTC exposure and emergency close failed"
+                ) from close_error
     return {"exchange_position": "OPEN", "quantity": str(qty), "stop_count": 1}
 
 
