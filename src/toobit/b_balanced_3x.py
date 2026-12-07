@@ -901,8 +901,12 @@ def execute(
                         # a partial fill; never leave an unfilled remainder live.
                         pending_orders = api.get_open_regular_orders(SYMBOL)
                         for pending in pending_orders:
+                            if not str(pending.get("clientOrderId", "")).startswith("b3x-entry-"):
+                                raise ToobitAPIError(
+                                    "Unowned/manual BTC order found during partial-entry recovery; left untouched"
+                                )
                             if not pending.get("orderId"):
-                                raise ToobitAPIError("Open BTC order lacks orderId during partial-entry recovery")
+                                raise ToobitAPIError("B_balanced_3x entry order lacks orderId during partial-entry recovery")
                             api.cancel_regular_order(order_id=str(pending["orderId"]))
                         remaining_orders = api.get_open_regular_orders(SYMBOL)
                         if remaining_orders:
