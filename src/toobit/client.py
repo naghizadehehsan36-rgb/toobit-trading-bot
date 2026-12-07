@@ -748,6 +748,9 @@ class ToobitFuturesClient:
         minimum, step = contract_quantity_rules(contract)
         if qty < minimum or qty % step != 0:
             raise ToobitAPIError("B_balanced_3x entry quantity violates exchange contract rules")
+        mark = self.get_mark_price(symbol)
+        notional = qty * Decimal(str(contract["contractMultiplier"])) * mark
+        self.configure_strategy_leverage(symbol, 3, notional)
         leverage = self.get_account_leverage(symbol)
         if int(leverage.get("leverage", 0)) != 3:
             raise ToobitAPIError("B_balanced_3x entry requires verified 3x leverage")
