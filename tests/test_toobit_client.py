@@ -485,7 +485,10 @@ class ToobitFuturesClientTests(unittest.TestCase):
         ))
         self.client.get_contract = Mock(return_value={
             "contractMultiplier": "1", "minTradePrecision": "0.001",
-            "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"}],
+            "filters": [
+                {"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"},
+                {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+            ],
         })
         self.client._request = Mock(return_value={"code": 200, "data": {"orderId": "9"}})
         self.client.get_open_algo_orders = Mock(return_value=[{
