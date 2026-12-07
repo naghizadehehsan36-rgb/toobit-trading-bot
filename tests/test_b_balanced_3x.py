@@ -116,6 +116,26 @@ class BBalancedRuleTests(unittest.TestCase):
         self.assertEqual(restored.rsi_buffer, runner.rsi_buffer)
         self.assertEqual(restored.last_bar_ts, runner.last_bar_ts)
 
+    def test_preview_does_not_process_the_same_closed_bar_twice(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "preview.json"
+            runner = BBalancedRunner()
+            runner.rsi_buffer = [100.0] * 100
+            runner.last_bar_ts = bar(1).timestamp
+            runner.save(state_path)
+            before = BBalancedRunner.load(state_path)
+            same = MarketBar(bar(1).timestamp, 100, 101, 99, 100, 1)
+            with patch.dict(os.environ, {
+                "TOOBIT_STRATEGY_STATE_PATH": str(state_path),
+                "TOOBIT_LIVE_TRADING_ENABLED": "false",
+            }), patch("toobit.b_balanced_3x._closed_bars", return_value=(1, [same])):
+                result = execute(Mock(), allow_entries=False, allow_exits=False)
+            after = BBalancedRunner.load(state_path)
+            self.assertEqual(result["mode"], "NO_NEW_CLOSED_BAR")
+            self.assertEqual(after.last_bar_ts, before.last_bar_ts)
+            self.assertEqual(after.rsi_buffer, before.rsi_buffer)
+
     def test_preview_mode_does_not_send_orders_or_write_strategy_state(self):
         client = Mock()
         from toobit.market_data import ToobitMarketData
