@@ -116,6 +116,57 @@ class BBalancedRuleTests(unittest.TestCase):
         self.assertEqual(restored.rsi_buffer, runner.rsi_buffer)
         self.assertEqual(restored.last_bar_ts, runner.last_bar_ts)
 
+    def test_live_reconciliation_recovers_only_a_persisted_inflight_entry(self):
+        from toobit.b_balanced_3x import PendingOrder, _live_reconcile
+        runner = BBalancedRunner()
+        runner.last_bar_ts = bar(1).timestamp
+        runner.state.position_state = "pending_entry"
+        runner.state.pending_order = PendingOrder(
+            "entry", 100.0, actual_frac=2.0, entry_type="base",
+            zone_id=3, zone_entry_number=1,
+        )
+        client = Mock()
+        client.get_futures_positions.return_value = [{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "0.1",
+            "avgPrice": "100", "leverage": "3",
+        }]
+        client.get_open_algo_orders.return_value = [{
+            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "side": "SELL",
+            "type": "STOP_MARKET", "status": "ORDER_NEW",
+            "triggerBy": "CONTRACT_PRICE", "stopPrice": "97.5",
+            "origQty": "0.1", "orderId": "stop-1",
+        }]
+        execution = {"halted": False, "entry_in_flight": True, "entry_attempted": True}
+        result = _live_reconcile(client, runner, execution)
+        self.assertEqual(result["exchange_position"], "OPEN")
+        self.assertEqual(runner.state.position_state, "open")
+        self.assertEqual(runner.state.open_position.quantity_contracts, "0.1")
+        self.assertFalse(execution["entry_in_flight"])
+        self.assertEqual(execution["stop_order_id"], "stop-1")
+        client.place_b_balanced_catastrophe_stop.assert_not_called()
+
+    def test_live_reconciliation_refuses_unowned_manual_btc_position(self):
+        from toobit.b_balanced_3x import PendingOrder, _live_reconcile
+        runner = BBalancedRunner()
+        runner.last_bar_ts = bar(1).timestamp
+        runner.state.position_state = "pending_entry"
+        runner.state.pending_order = PendingOrder("entry", 100.0, actual_frac=2.0)
+        client = Mock()
+        client.get_futures_positions.return_value = [{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "0.1",
+            "avgPrice": "100", "leverage": "3",
+        }]
+        client.get_open_algo_orders.return_value = []
+        execution = {"halted": False, "entry_in_flight": False, "entry_attempted": False}
+        with self.assertRaises(Exception):
+            _live_reconcile(client, runner, execution)
+        client.place_b_balanced_catastrophe_stop.assert_not_called()
+
+    def test_source_capital_minimum_is_not_replaced_by_global_risk_limit(self):
+        self.assertEqual(SOURCE_CONFIG["allocation_pct"], 1.0)
+        self.assertEqual(SOURCE_CONFIG["min_required_usdt"], 100.0)
+        self.assertIsNone(SOURCE_CONFIG["max_cap_usdt"])
+
     def test_preview_does_not_process_the_same_closed_bar_twice(self):
         import os
         with tempfile.TemporaryDirectory() as tmp:
