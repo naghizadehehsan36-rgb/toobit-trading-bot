@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: toobit-isolated-preview-${{ github.run_id }}
@@ -42,6 +43,21 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Restore latest successful account preview state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PREVIOUS_RUN_ID="$(gh run list \
+            --workflow toobit-isolated-three-strategy-preview.yml \
+            --branch "$GITHUB_REF_NAME" --event workflow_dispatch --limit 20 \
+            --json databaseId,status,conclusion \
+            --jq '[.[] | select(.status == "completed" and .conclusion == "success")][0].databaseId // empty')"
+          if [ -n "$PREVIOUS_RUN_ID" ]; then
+            gh run download "$PREVIOUS_RUN_ID" \
+              --name "isolated-preview-${{ matrix.account }}-$PREVIOUS_RUN_ID" \
+              --dir ".state/${{ matrix.account }}" || true
+          fi
 
       - name: Run isolated read-only strategy preview
         env:
