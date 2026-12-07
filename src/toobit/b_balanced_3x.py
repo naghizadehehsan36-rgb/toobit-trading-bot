@@ -607,6 +607,8 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
     ]
     if len(stops) > 1 or len(correct) > 1:
         raise ToobitAPIError("Duplicate B_balanced_3x catastrophe orders; manual reconciliation required")
+    if correct:
+        execution["stop_order_id"] = correct[0].get("orderId")
     if execution.get("entry_in_flight"):
         execution["entry_in_flight"] = False
         execution["halted"] = False
