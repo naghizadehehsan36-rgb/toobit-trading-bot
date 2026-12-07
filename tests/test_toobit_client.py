@@ -428,6 +428,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
             {"symbolId": "BTC-SWAP-USDT", "leverage": "3", "marginType": "CROSS"},
         ])
         self.client._assert_no_open_contract_activity = Mock()
+        self.client.ensure_isolated_margin = Mock()
         self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 3})
         result = self.client.configure_strategy_leverage(
             "BTC-SWAP-USDT", 3, Decimal("2000")
