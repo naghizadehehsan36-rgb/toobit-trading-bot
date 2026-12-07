@@ -484,7 +484,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
             {"b": [["100", "100"]], "a": [["100.1", "100"]]}, 20
         ))
         self.client.get_contract = Mock(return_value={
-            "contractMultiplier": "1",
+            "contractMultiplier": "1", "minTradePrecision": "0.001",
             "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"}],
         })
         self.client._request = Mock(return_value={"code": 200, "data": {"orderId": "9"}})
