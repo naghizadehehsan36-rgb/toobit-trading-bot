@@ -1,0 +1,120 @@
+name: Toobit three-account read-only verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toobit-three-account-readonly-verification
+  cancel-in-progress: false
+
+jobs:
+  verify-accounts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify all three Futures accounts (read-only)
+        env:
+          ST_BB_API_KEY: ${{ secrets.TOOBIT_ST_BB_API_KEY }}
+          ST_BB_SECRET_KEY: ${{ secrets.TOOBIT_ST_BB_SECRET_KEY }}
+          DONCHIAN_API_KEY: ${{ secrets.TOOBIT_DONCHIAN_API_KEY }}
+          DONCHIAN_SECRET_KEY: ${{ secrets.TOOBIT_DONCHIAN_SECRET_KEY }}
+          B_BALANCED_API_KEY: ${{ secrets.TOOBIT_B_BALANCED_API_KEY }}
+          B_BALANCED_SECRET_KEY: ${{ secrets.TOOBIT_B_BALANCED_SECRET_KEY }}
+          PYTHONPATH: src
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          from decimal import Decimal, InvalidOperation
+          from toobit.client import ToobitFuturesClient
+
+          accounts = (
+              ("ST_BB", "ST_BB_API_KEY", "ST_BB_SECRET_KEY"),
+              ("DONCHIAN", "DONCHIAN_API_KEY", "DONCHIAN_SECRET_KEY"),
+              ("B_BALANCED", "B_BALANCED_API_KEY", "B_BALANCED_SECRET_KEY"),
+          )
+
+          missing = [
+              f"{label}:{field}"
+              for label, key_name, secret_name in accounts
+              for field in (key_name, secret_name)
+              if not os.environ.get(field)
+          ]
+          if missing:
+              print("FAILED: one or more required GitHub Actions secrets are missing/empty:")
+              for item in missing:
+                  print(f" - {item}")
+              sys.exit(1)
+
+          failures = []
+          for label, key_name, secret_name in accounts:
+              print(f"===== {label} =====")
+              try:
+                  client = ToobitFuturesClient(
+                      api_key=os.environ[key_name],
+                      api_secret=os.environ[secret_name],
+                  )
+                  # All calls below are signed/public GET requests. No POST/PUT/DELETE.
+                  exchange = client.get_exchange_info()
+                  balances = client.get_futures_balance()
+                  positions = client.get_futures_positions()
+                  stop_orders = client.get_open_algo_orders(stop_category="STOP")
+                  tp_sl_orders = client.get_open_algo_orders(stop_category="STOP_PROFIT_LOSS")
+
+                  usdt_rows = [row for row in balances if row.get("coin") == "USDT"]
+                  if len(usdt_rows) != 1:
+                      raise RuntimeError(
+                          f"Expected exactly one USDT Futures balance row; got {len(usdt_rows)}"
+                      )
+                  usdt = usdt_rows[0]
+                  for field in ("balance", "availableBalance"):
+                      if field not in usdt:
+                          raise RuntimeError(f"USDT balance missing required field: {field}")
+                      value = Decimal(str(usdt[field]))
+                      if not value.is_finite():
+                          raise RuntimeError(f"Invalid non-finite USDT field: {field}")
+
+                  live_positions = []
+                  for row in positions:
+                      qty = Decimal(str(row.get("position", "0")))
+                      if not qty.is_finite() or qty < 0:
+                          raise RuntimeError("Exchange returned an invalid position quantity")
+                      if qty > 0:
+                          live_positions.append(row)
+
+                  print("Authenticated Futures read: OK")
+                  print(f"Tradable contract metadata rows: {len(exchange.get('contracts', []))}")
+                  print(f"USDT wallet balance: {usdt['balance']}")
+                  print(f"USDT available balance: {usdt['availableBalance']}")
+                  print(f"Open position rows (non-zero): {len(live_positions)}")
+                  for row in live_positions:
+                      print(
+                          f"POSITION symbol={row.get('symbol')} side={row.get('side')} "
+                          f"qty={row.get('position')} leverage={row.get('leverage')} "
+                          f"marginType={row.get('marginType')}"
+                      )
+                  print(f"Open algo STOP orders: {len(stop_orders)}")
+                  print(f"Open algo TP/SL orders: {len(tp_sl_orders)}")
+                  print("Read-only verification for this account: PASS")
+              except Exception as exc:
+                  failures.append(label)
+                  print(f"Read-only verification for this account: FAIL ({type(exc).__name__}: {str(exc)[:240]})")
+
+          print("===== SUMMARY =====")
+          if failures:
+              print("FAILED accounts: " + ", ".join(failures))
+              sys.exit(1)
+          print("All three accounts passed signed read-only API checks.")
+          print("No orders were submitted and no account settings were changed.")
+          PY
