@@ -113,7 +113,8 @@ def _target_weights(active: list[dict[str,Any]]) -> dict[str,Decimal]:
 def _close(client: Any, symbol: str, side: str) -> dict[str,Any]:
     # Daily-signal exit uses a verified reduce-only IOC close; no stop is created or moved.
     result=client.close_position_with_ioc_and_preserve_stop(
-        symbol,side,allow_live_close=True,require_stop=False,max_slippage=FEE_SLIPPAGE_CAP)
+        symbol,side,allow_live_close=True,require_stop=False,max_slippage=FEE_SLIPPAGE_CAP,
+        require_isolated=False)
     if result.get("closed") is not True: raise RuntimeError("Exchange did not confirm flat position")
     return result
 
@@ -125,7 +126,8 @@ def _open(client: Any, state: dict, symbol: str, side: str, notional: Decimal) -
     mark=_dec(client.get_mark_price(symbol),"mark price")
     qty=_quantity_for_notional(client,symbol,notional,mark)
     order=client.place_ioc_limit_order(symbol=symbol,side=side,quantity_contracts=qty,
-        planned_total_risk_usdt=None,allow_live_order=True,max_slippage=FEE_SLIPPAGE_CAP)
+        planned_total_risk_usdt=None,allow_live_order=True,max_slippage=FEE_SLIPPAGE_CAP,
+        enforce_daily_loss_limit=False,require_isolated_margin=False)
     filled=_dec(order.get("executedQuantity","0"),"executed quantity")
     if filled<=0: return {"symbol":symbol,"side":side,"action":"NOT_FILLED","executed_quantity":D("0"),"order_status":order.get("status")}
     rows=_open_positions(client)
