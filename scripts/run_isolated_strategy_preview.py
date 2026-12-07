@@ -92,6 +92,10 @@ def main() -> int:
     os.environ["TOOBIT_POSITION_STATE_PATH"] = (
         f".state/{account.lower()}/legacy_positions.json"
     )
+    if strategy_id == "b_balanced_3x":
+        os.environ["TOOBIT_B_BALANCED_EXECUTION_STATE_PATH"] = (
+            f".state/{account.lower()}/b_balanced_execution.json"
+        )
 
     executor = get_strategy_executor(strategy_id)
     result = executor(client, allow_entries=False, allow_exits=False)
