@@ -504,7 +504,7 @@ def _funding_rate_for_bar(client: ToobitFuturesClient, bar: MarketBar, available
 def _load_execution_state(path: str) -> dict[str, Any]:
     src = Path(path)
     if not src.exists():
-        return {"version": 1, "halted": False, "halt_reason": "", "stop_order_id": None}
+        return {"version": 1, "halted": False, "halt_reason": "", "stop_order_id": None, "entry_in_flight": False}
     payload = json.loads(src.read_text(encoding="utf-8"))
     if payload.get("version") != 1:
         raise ValueError("unsupported B_balanced_3x execution state")
@@ -555,6 +555,14 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
                     raise ToobitAPIError("Could not cancel orphan B_balanced_3x catastrophe stop")
         if runner.state.position_state in {"open", "pending_exit"}:
             raise ToobitAPIError("B_balanced_3x runner/exchange position reconciliation failed")
+        if execution.get("entry_in_flight"):
+            execution["halted"] = True
+            execution["halt_reason"] = "entry submission outcome is ambiguous and no BTC position is visible; manual order reconciliation required"
+            _save_execution_state(
+                os.getenv("TOOBIT_B_BALANCED_EXECUTION_STATE_PATH", EXECUTION_STATE_PATH_DEFAULT),
+                execution,
+            )
+            raise ToobitAPIError(execution["halt_reason"])
         if execution.get("halted"):
             execution["halted"] = False
             execution["halt_reason"] = ""
@@ -599,6 +607,10 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
     ]
     if len(stops) > 1 or len(correct) > 1:
         raise ToobitAPIError("Duplicate B_balanced_3x catastrophe orders; manual reconciliation required")
+    if execution.get("entry_in_flight"):
+        execution["entry_in_flight"] = False
+        execution["halted"] = False
+        execution["halt_reason"] = ""
     if not correct:
         if stops:
             raise ToobitAPIError("Unexpected B_balanced_3x stop parameters; manual reconciliation required")
@@ -787,8 +799,12 @@ def execute(
             try:
                 qty = _quantity_for_notional(api, notional, ref_price)
                 api.configure_strategy_leverage(SYMBOL, SOURCE_CONFIG["exchange_leverage"], notional)
+                execution["entry_in_flight"] = True
+                _save_execution_state(exec_path, execution)
                 order = api.place_b_balanced_market_entry(SYMBOL, qty)
                 if order["executedQuantity"] <= 0:
+                    execution["entry_in_flight"] = False
+                    _save_execution_state(exec_path, execution)
                     raise ToobitAPIError(f"B_balanced_3x entry not filled: {order['status']}")
                 positions = [
                     row for row in api.get_futures_positions(SYMBOL, "LONG")
@@ -821,6 +837,7 @@ def execute(
                 )
                 pos.catastrophe_stop_level = float(protected["effectiveStopPrice"])
                 execution["stop_order_id"] = protected["order"].get("orderId")
+                execution["entry_in_flight"] = False
                 execution["halted"] = False
                 execution["halt_reason"] = ""
                 report["opened_positions"].append({
@@ -833,10 +850,21 @@ def execute(
                 })
             except Exception as exc:
                 # A position may have filled before a later verification failed.
-                current = [
-                    row for row in api.get_futures_positions(SYMBOL, "LONG")
-                    if D(str(row.get("position", "0"))) > 0
-                ]
+                try:
+                    current = [
+                        row for row in api.get_futures_positions(SYMBOL, "LONG")
+                        if D(str(row.get("position", "0"))) > 0
+                    ]
+                except Exception as reconcile_error:
+                    execution["halted"] = True
+                    execution["halt_reason"] = (
+                        f"entry outcome cannot be reconciled: {type(reconcile_error).__name__}: {reconcile_error}; "
+                        f"original={exc}"
+                    )
+                    _save_execution_state(exec_path, execution)
+                    raise RuntimeError(
+                        "CRITICAL: B_balanced_3x entry outcome is ambiguous; no retry is permitted"
+                    ) from reconcile_error
                 if current:
                     try:
                         emergency = api.close_b_balanced_market_position(
@@ -851,6 +879,7 @@ def execute(
                         runner.state.position_state = "flat"
                         runner.state.pending_order = None
                         execution["stop_order_id"] = None
+                        execution["entry_in_flight"] = False
                     except Exception as close_error:
                         execution["halted"] = True
                         execution["halt_reason"] = (
@@ -865,8 +894,17 @@ def execute(
                             f"CRITICAL: B_balanced_3x exposure remains after failed protection and emergency close: {close_error}"
                         ) from close_error
                 else:
-                    # No position exists; keep the engine flat and retry only
-                    # after a fresh strategy signal, never by resubmitting this order.
+                    if execution.get("entry_in_flight"):
+                        execution["halted"] = True
+                        execution["halt_reason"] = (
+                            f"market entry submission is ambiguous and no position is visible: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+                        _save_execution_state(exec_path, execution)
+                        raise RuntimeError(
+                            "CRITICAL: B_balanced_3x market entry may have been accepted; manual reconciliation required"
+                        ) from exc
+                    # No order was submitted or the exchange confirmed zero fill.
                     runner.state.open_position = None
                     runner.state.position_state = "flat"
                     runner.state.pending_order = None
