@@ -47,10 +47,8 @@ SOURCE_CONFIG = {
     "fee_per_side": 0.0005,
     "slip_per_side": 0.0001,
     "allocation_pct": 1.0,
-    "min_required_usdt": 100.0,
     "max_cap_usdt": None,
 }
-MIN_REQUIRED_EQUITY_USDT = Decimal(str(SOURCE_CONFIG["min_required_usdt"]))
 D = Decimal
 
 
@@ -807,16 +805,6 @@ def execute(
     if entry_event:
         if not allow_entries:
             report["not_traded_opportunities"].append({"symbol": SYMBOL, "reason": "entry permission disabled"})
-            runner.state.open_position = None
-            runner.state.position_state = "flat"
-            runner.state.pending_order = None
-        elif available < MIN_REQUIRED_EQUITY_USDT:
-            report["not_traded_opportunities"].append({
-                "symbol": SYMBOL,
-                "reason": f"source capital minimum is {MIN_REQUIRED_EQUITY_USDT} USDT; available={available}",
-            })
-            if runner.state.current_zone:
-                runner.state.current_zone.entry_count = max(0, runner.state.current_zone.entry_count - 1)
             runner.state.open_position = None
             runner.state.position_state = "flat"
             runner.state.pending_order = None
