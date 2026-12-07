@@ -1,6 +1,11 @@
 name: Toobit historical research data (read-only)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/toobit-historical-research.yml"
+      - "scripts/research/**"
   workflow_dispatch:
     inputs:
       symbol:
@@ -42,15 +47,18 @@ jobs:
       - name: Collect public Toobit hourly candles and funding history
         run: |
           python scripts/research/collect_toobit_history.py \
-            --symbol "${{ inputs.symbol }}" \
-            --start "${{ inputs.start_date }}" \
-            --end "${{ inputs.end_date }}" \
+            --symbol "${{ inputs.symbol || 'BTC-SWAP-USDT' }}" \
+            --start "${{ inputs.start_date || '2020-01-01' }}" \
+            --end "${{ inputs.end_date || '2026-12-07' }}" \
             --out research-data
 
-      - name: Upload research dataset
+      - name: Run B_balanced_3x backtest
+        run: python scripts/research/backtest_b_balanced_3x.py --data research-data
+
+      - name: Upload research dataset and backtest results
         uses: actions/upload-artifact@v7
         with:
-          name: toobit-research-${{ inputs.symbol }}-${{ inputs.start_date }}-${{ inputs.end_date }}
+          name: toobit-research-btc-2020-2026
           path: research-data/
           retention-days: 30
           if-no-files-found: error
