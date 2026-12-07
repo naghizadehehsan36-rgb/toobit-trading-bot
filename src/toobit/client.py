@@ -954,6 +954,19 @@ class ToobitFuturesClient:
         minimum, step = contract_quantity_rules(contract)
         if qty < minimum or qty % step != 0:
             raise ToobitAPIError("Catastrophe stop quantity violates current contract rules")
+        price_filters = [
+            row for row in contract.get("filters", [])
+            if isinstance(row, dict) and row.get("filterType") == "PRICE_FILTER"
+        ]
+        if len(price_filters) != 1:
+            raise ToobitAPIError("B_balanced_3x requires exactly one PRICE_FILTER for its catastrophe stop")
+        tick = Decimal(str(price_filters[0].get("tickSize", "0")))
+        if not tick.is_finite() or tick <= 0:
+            raise ToobitAPIError("Invalid B_balanced_3x catastrophe stop tick size")
+        rounding = ROUND_DOWN if normalized == "LONG" else ROUND_UP
+        effective_price = (price / tick).to_integral_value(rounding=rounding) * tick
+        if effective_price <= 0:
+            raise ToobitAPIError("Rounded B_balanced_3x catastrophe stop price is invalid")
         client_id = "b3x-stop-" + uuid.uuid4().hex[:20]
         body = {
             "symbol": symbol,
@@ -962,7 +975,7 @@ class ToobitFuturesClient:
             "type": "STOP_MARKET",
             "newClientOrderId": client_id,
             "quantity": format(qty, "f"),
-            "stopPrice": format(price, "f"),
+            "stopPrice": format(effective_price, "f"),
             "triggerBy": "CONTRACT_PRICE",
             "category": "USDT",
         }
@@ -989,7 +1002,7 @@ class ToobitFuturesClient:
                     and row.get("side") == body["side"]
                     and row.get("status") == "ORDER_NEW"
                     and row.get("triggerBy") == "CONTRACT_PRICE"
-                    and Decimal(str(row.get("stopPrice", "0"))) == price
+                    and Decimal(str(row.get("stopPrice", "0"))) == effective_price
                     and Decimal(str(row.get("origQty", "0"))) == qty
                 ]
                 if len(verified) == 1:
@@ -1004,6 +1017,7 @@ class ToobitFuturesClient:
             )
         return {
             "verified": True, "order": verified[0],
+            "effectiveStopPrice": effective_price,
             "request_error": str(request_error) if request_error else None,
         }
 
