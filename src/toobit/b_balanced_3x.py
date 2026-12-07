@@ -523,10 +523,13 @@ def _save_execution_state(path: str, state: dict[str, Any]) -> None:
 
 
 def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execution: dict[str, Any]) -> dict[str, Any]:
-    rows = [
+    all_positions = [
         row for row in client.get_futures_positions(symbol=SYMBOL)
-        if row.get("symbol") == SYMBOL and D(str(row.get("position", "0"))) > 0
+        if row.get("symbol") == SYMBOL and abs(D(str(row.get("position", "0")))) > 0
     ]
+    if any(str(row.get("side", "")).upper() != "LONG" for row in all_positions):
+        raise ToobitAPIError("A non-LONG/manual BTC position exists; B_balanced_3x will not manage it")
+    rows = all_positions
     if len(rows) > 1:
         raise ToobitAPIError("Multiple BTC position rows; B_balanced_3x halted")
     stops = [
