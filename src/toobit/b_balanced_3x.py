@@ -507,7 +507,7 @@ def _funding_rate_for_bar(client: ToobitFuturesClient, bar: MarketBar, available
 def _load_execution_state(path: str) -> dict[str, Any]:
     src = Path(path)
     if not src.exists():
-        return {"version": 1, "halted": False, "halt_reason": "", "stop_order_id": None, "entry_in_flight": False}
+        return {"version": 1, "halted": False, "halt_reason": "", "stop_order_id": None, "entry_in_flight": False, "entry_attempted": False}
     payload = json.loads(src.read_text(encoding="utf-8"))
     if payload.get("version") != 1:
         raise ValueError("unsupported B_balanced_3x execution state")
@@ -566,6 +566,15 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
                 execution,
             )
             raise ToobitAPIError(execution["halt_reason"])
+        if runner.state.position_state == "pending_entry" and execution.get("entry_attempted"):
+            # A confirmed zero-fill entry may have been interrupted before the
+            # reset was persisted. Do not replay that stale pending order.
+            runner.state.pending_order = None
+            runner.state.position_state = "flat"
+            runner.state.open_position = None
+            if runner.state.current_zone:
+                runner.state.current_zone.entry_count = max(0, runner.state.current_zone.entry_count - 1)
+            execution["entry_attempted"] = False
         if execution.get("halted"):
             execution["halted"] = False
             execution["halt_reason"] = ""
@@ -573,7 +582,7 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
     if execution.get("halted"):
         raise ToobitAPIError(f"B_balanced_3x is halted with BTC exposure: {execution.get('halt_reason')}")
     row = rows[0]
-    if runner.state.position_state == "pending_entry" and runner.state.pending_order:
+    if runner.state.position_state == "pending_entry" and runner.state.pending_order and execution.get("entry_in_flight"):
         # A process may have stopped after Toobit filled the MARKET entry but
         # before the local state was advanced. Recover only this known pending
         # B strategy entry, on its dedicated BTC-only account.
@@ -594,7 +603,7 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
         runner.state.pending_order = None
         runner.state.current_trade_funding = 0.0
     if runner.state.position_state not in {"open", "pending_exit"} or runner.state.open_position is None:
-        raise ToobitAPIError("BTC position exists without B_balanced_3x ownership state; left untouched")
+        raise ToobitAPIError("BTC position exists without an in-flight B_balanced_3x entry; left untouched")
     qty = D(str(row["position"]))
     expected = D(str(runner.state.open_position.quantity_contracts))
     if expected > 0 and qty != expected:
@@ -614,6 +623,7 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
         execution["stop_order_id"] = correct[0].get("orderId")
     if execution.get("entry_in_flight"):
         execution["entry_in_flight"] = False
+        execution["entry_attempted"] = False
         execution["halted"] = False
         execution["halt_reason"] = ""
     if not correct:
@@ -805,6 +815,7 @@ def execute(
                 qty = _quantity_for_notional(api, notional, ref_price)
                 api.configure_strategy_leverage(SYMBOL, SOURCE_CONFIG["exchange_leverage"], notional)
                 execution["entry_in_flight"] = True
+                execution["entry_attempted"] = True
                 _save_execution_state(exec_path, execution)
                 order = api.place_b_balanced_market_entry(SYMBOL, qty)
                 if order["executedQuantity"] <= 0:
@@ -842,7 +853,6 @@ def execute(
                 )
                 pos.catastrophe_stop_level = float(protected["effectiveStopPrice"])
                 execution["stop_order_id"] = protected["order"].get("orderId")
-                execution["entry_in_flight"] = False
                 execution["halted"] = False
                 execution["halt_reason"] = ""
                 report["opened_positions"].append({
@@ -885,6 +895,7 @@ def execute(
                         runner.state.pending_order = None
                         execution["stop_order_id"] = None
                         execution["entry_in_flight"] = False
+                        execution["entry_attempted"] = False
                     except Exception as close_error:
                         execution["halted"] = True
                         execution["halt_reason"] = (
@@ -948,6 +959,11 @@ def execute(
         raise RuntimeError("B_balanced_3x exit event occurred while exits are disabled")
 
     runner.save(state_path)
+    if report["opened_positions"] or report["closed_positions"]:
+        execution["entry_in_flight"] = False
+        execution["entry_attempted"] = False
+    elif runner.state.position_state == "flat" and not execution.get("entry_in_flight"):
+        execution["entry_attempted"] = False
     _save_execution_state(exec_path, execution)
     report["position_state"] = runner.state.position_state
     report["open_position_count"] = 1 if runner.state.position_state in {"open", "pending_exit"} else 0
