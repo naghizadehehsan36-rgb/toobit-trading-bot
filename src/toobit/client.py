@@ -1569,6 +1569,8 @@ class ToobitFuturesClient:
         planned_total_risk_usdt: Decimal | str | int | float | None,
         allow_live_order: bool = False, reconcile_timeout_seconds: float = 3.0,
         max_slippage: Decimal | str = "0.003",
+        enforce_daily_loss_limit: bool = True,
+        require_isolated_margin: bool = True,
     ) -> dict[str, Any]:
         """Submit one explicitly enabled IOC opening order and reconcile its final fill.
 
@@ -1593,18 +1595,20 @@ class ToobitFuturesClient:
         if not slip_cap.is_finite() or slip_cap <= 0 or slip_cap >= 1:
             raise ValueError("max_slippage must be positive and below 100%")
 
-        # Recompute the account-wide UTC daily loss immediately before any
-        # opening-order preparation. Missing/partial account data fails closed.
-        risk_timestamp_ms = int(time.time() * 1000)
-        daily_snapshot = self.get_daily_risk_snapshot(timestamp_ms=risk_timestamp_ms)
-        daily_state = update_daily_snapshot(
-            new_daily_state(utc_day_key(risk_timestamp_ms)), **daily_snapshot
-        )
-        if daily_loss_limit_hit(daily_state, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT):
-            raise ToobitAPIError(
-                f"Daily loss limit reached ({DEFAULT_DAILY_LOSS_LIMIT} USDT); "
-                "new entries are blocked until next UTC day"
+        # Legacy callers retain the historical daily loss gate by default.
+        # Dedicated strategy callers opt out when their own specification has
+        # no account-wide daily-loss rule.
+        if enforce_daily_loss_limit:
+            risk_timestamp_ms = int(time.time() * 1000)
+            daily_snapshot = self.get_daily_risk_snapshot(timestamp_ms=risk_timestamp_ms)
+            daily_state = update_daily_snapshot(
+                new_daily_state(utc_day_key(risk_timestamp_ms)), **daily_snapshot
             )
+            if daily_loss_limit_hit(daily_state, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT):
+                raise ToobitAPIError(
+                    f"Daily loss limit reached ({DEFAULT_DAILY_LOSS_LIMIT} USDT); "
+                    "new entries are blocked until next UTC day"
+                )
 
         contract = self.get_contract(symbol)
         if contract.get("quoteAsset") != "USDT" or contract.get("inverse") is True:
@@ -1644,10 +1648,12 @@ class ToobitFuturesClient:
         if plan.limit_price < minimum_price or plan.limit_price > maximum_price:
             raise ToobitAPIError("IOC price is outside current exchange PRICE_FILTER bounds")
 
-        # Require isolated margin before any entry request.
+        # Margin-mode requirements belong to the calling strategy. Supertrend
+        # requires isolated 1x; Donchian's tested sizing rule is 1x gross exposure
+        # and deliberately preserves the account's existing margin mode.
         account = self.get_account_leverage(symbol)
-        if account.get("marginType") != "ISOLATED":
-            raise ToobitAPIError("IOC entry refused: account margin mode is not ISOLATED")
+        if require_isolated_margin and account.get("marginType") != "ISOLATED":
+            raise ToobitAPIError("IOC entry refused: this strategy requires ISOLATED margin")
 
         # Enforce the shared account-wide position cap again immediately before
         # submission. A position on this same symbol always blocks duplicate exposure.

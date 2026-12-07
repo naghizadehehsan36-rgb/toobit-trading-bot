@@ -258,6 +258,8 @@ def _submit_strategy_order(
         planned_total_risk_usdt=None,
         allow_live_order=True,
         max_slippage=BACKTEST_SLIPPAGE,
+        enforce_daily_loss_limit=False,
+        require_isolated_margin=True,
     )
     executed = _d(order.get("executedQuantity", "0"), "executed IOC quantity")
     if executed > 0:
