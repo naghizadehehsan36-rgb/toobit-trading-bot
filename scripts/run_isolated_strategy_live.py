@@ -113,6 +113,7 @@ def main() -> int:
         )
         _write_json(report_path, report)
         report["telegram"] = _notify(account, strategy_id, report)
+        _write_json(report_path, report)
         print(json.dumps(report, default=str, sort_keys=True))
         return 0
 
@@ -166,6 +167,7 @@ def main() -> int:
         report["completed"] = True
         _write_json(report_path, report)
         report["telegram"] = _notify(account, strategy_id, report)
+        _write_json(report_path, report)
         print(json.dumps(report, default=str, sort_keys=True))
         return 0
     except Exception as exc:
