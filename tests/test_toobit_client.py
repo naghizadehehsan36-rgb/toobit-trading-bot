@@ -454,6 +454,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
         self.client.get_futures_positions = Mock(return_value=[])
         self.client.get_open_regular_orders = Mock(return_value=[])
         self.client.get_open_algo_orders = Mock(return_value=[])
+        self.client.get_daily_risk_snapshot = Mock()
         self.client.get_regular_order = Mock(return_value={
             "symbol": "BTC-SWAP-USDT", "clientOrderId": "b3x-entry-fixed",
             "side": "BUY", "positionSide": "LONG", "type": "MARKET",
