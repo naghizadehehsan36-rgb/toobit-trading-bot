@@ -430,7 +430,6 @@ def _run_supertrend_bollinger_cycle(
         result["open_position_count"] = len(_open_positions(api))
         return result
 
-    now_ms = int(time.time() * 1000)
     # No user-global daily-loss lock is applied here. This account runs only
     # Supertrend + Bollinger; its portfolio constraints come from its own
     # strategy specification (1x, 20% per asset, 100% gross, no fixed SL/TP).
