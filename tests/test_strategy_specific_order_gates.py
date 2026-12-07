@@ -24,7 +24,7 @@ def test_strategy_ioc_can_follow_donchian_cross_margin_without_global_daily_lock
     client.get_open_algo_orders = lambda symbol=None, stop_category="STOP_PROFIT_LOSS": []
     client._request = lambda *args, **kwargs: {"code": 200, "data": {}}
     client.get_regular_order = lambda **kwargs: {
-        "symbol": "BTC-SWAP-USDT", "clientOrderId": "bot-ioc-test",
+        "symbol": "BTC-SWAP-USDT", "clientOrderId": kwargs["client_order_id"],
         "side": "BUY", "positionSide": "LONG", "timeInForce": "IOC",
         "type": "LIMIT", "status": "FILLED", "origQty": "1",
         "executedQty": "1", "avgPrice": "100", "price": "100",
