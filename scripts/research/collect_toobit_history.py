@@ -45,12 +45,13 @@ def get_json(path: str, params: dict) -> object:
 
 
 def fetch_klines(symbol: str, start_ms: int, end_ms: int) -> list[list]:
+    """Page backward from the newest completed bar; Toobit caps each response at 1,000."""
     rows: dict[int, list] = {}
-    cursor = start_ms
-    while cursor <= end_ms:
+    page_end = end_ms
+    while page_end >= start_ms:
         payload = get_json(KLINE_PATH, {
             "symbol": symbol, "interval": "1h",
-            "startTime": cursor, "endTime": end_ms, "limit": 1000,
+            "startTime": start_ms, "endTime": page_end, "limit": 1000,
         })
         if not isinstance(payload, list):
             raise RuntimeError(f"Unexpected kline response: {str(payload)[:500]}")
@@ -59,28 +60,24 @@ def fetch_klines(symbol: str, start_ms: int, end_ms: int) -> list[list]:
             break
         for row in batch:
             rows[int(row[0])] = row
-        last = max(int(r[0]) for r in batch)
-        next_cursor = last + INTERVAL_MS
-        if last < cursor:
-            # API can repeat the latest completed candle when cursor is in the future.
-            # Keep the row already collected and stop at the available history edge.
+        oldest = min(int(r[0]) for r in batch)
+        if oldest <= start_ms or len(batch) < 1000:
             break
-        if next_cursor <= cursor:
-            raise RuntimeError(f"Kline pagination did not advance: cursor={cursor}, min_open={min(int(r[0]) for r in batch)}, max_open={last}, rows={len(batch)}, sample={batch[0][:2]!r}; refusing an infinite loop.")
-        cursor = next_cursor
-        if len(batch) < 1000:
-            break
+        next_end = oldest - 1
+        if next_end >= page_end:
+            raise RuntimeError(f"Kline backward pagination did not advance: page_end={page_end}, oldest={oldest}")
+        page_end = next_end
         time.sleep(0.12)
     return [rows[k] for k in sorted(rows) if start_ms <= k <= end_ms]
 
 
 def fetch_funding(symbol: str, max_pages: int = 100) -> tuple[list[dict], str]:
-    """Fetch backward by settlement record ID; preserve coverage caveats."""
+    """Page backward by funding record ID using Toobit's fromId/endId range."""
     collected: dict[str, dict] = {}
     end_id = None
     status = "complete_until_api_exhaustion"
     for page in range(max_pages):
-        params = {"symbol": symbol, "limit": 1000}
+        params = {"symbol": symbol, "fromId": 1, "limit": 1000}
         if end_id is not None:
             params["endId"] = end_id
         payload = get_json(FUNDING_PATH, params)
@@ -103,6 +100,8 @@ def fetch_funding(symbol: str, max_pages: int = 100) -> tuple[list[dict], str]:
         oldest = min(ids)
         if end_id is not None and oldest >= int(end_id):
             status = "pagination_did_not_move_older"
+            break
+        if oldest <= 1:
             break
         end_id = oldest - 1
         if len(batch) < 1000:
@@ -170,7 +169,7 @@ def main() -> None:
         "candle_count": len(candles), "hourly_gaps": gaps,
         "funding_records": len(funding_rows), "funding_pagination_status": funding_status,
         "warnings": [
-            "This workflow only collects and validates data; it does not run a strategy backtest.",
+            "Historical candles and funding are collected for a separate, code-faithful research backtest.",
             "Funding coverage must be checked against the requested candle interval before net-PnL claims.",
             "Toobit public market data only; no API keys, account access, or order endpoints are used.",
         ],
