@@ -317,6 +317,10 @@ class ToobitFuturesClient:
         It requires an isolated position, a correctly sided Mark Price trigger,
         and verifies the effective full-position TP/SL order by read-back.
         """
+        if strategy_profile not in {None, "b_balanced_3x"}:
+            raise ValueError("unsupported strategy execution profile")
+        if strategy_profile == "b_balanced_3x" and symbol != "BTC-SWAP-USDT":
+            raise ToobitAPIError("B_balanced_3x is restricted to BTC-SWAP-USDT")
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
         normalized_side = side.upper() if isinstance(side, str) else ""
@@ -699,6 +703,119 @@ class ToobitFuturesClient:
             raise ToobitAPIError("Toobit did not confirm the requested leverage")
         return data
 
+    def configure_strategy_leverage(
+        self, symbol: str, leverage: int, position_notional: Decimal | str | int | float
+    ) -> dict[str, Any]:
+        """Apply and verify a strategy's exact leverage without importing bot-wide caps."""
+        if not isinstance(leverage, int) or leverage < 1:
+            raise ValueError("strategy leverage must be a positive integer")
+        notional = Decimal(str(position_notional))
+        if not notional.is_finite() or notional <= 0:
+            raise ValueError("strategy position notional must be positive")
+        contract = self.get_contract(symbol)
+        mark = self.get_mark_price(symbol)
+        tiers = tiers_from_risk_limits(
+            self.get_risk_limits(symbol), contract["contractMultiplier"], mark
+        )
+        tier_maximum = select_max_leverage(symbol, notional, tiers)
+        if tier_maximum < leverage:
+            raise ToobitAPIError(
+                f"{symbol} risk tier permits {tier_maximum}x, below this strategy's required {leverage}x"
+            )
+        current = self.get_account_leverage(symbol)
+        if int(current.get("leverage", 0)) != leverage:
+            self._assert_no_open_contract_activity(symbol)
+            self.set_leverage(symbol, leverage)
+        confirmed = self.get_account_leverage(symbol)
+        if int(confirmed.get("leverage", 0)) != leverage:
+            raise ToobitAPIError(
+                f"{symbol} exact strategy leverage {leverage}x was not confirmed by read-back"
+            )
+        return {
+            "symbol": symbol, "configured_leverage": leverage,
+            "tier_maximum": tier_maximum, "confirmed": confirmed,
+            "margin_mode_preserved": confirmed.get("marginType"),
+        }
+
+    def place_b_balanced_catastrophe_stop(
+        self, symbol: str, side: str, quantity: Decimal | str | int | float,
+        stop_price: Decimal | str | int | float,
+    ) -> dict[str, Any]:
+        """Place and verify the source-equivalent full-size CONTRACT_PRICE STOP_MARKET."""
+        normalized = side.upper() if isinstance(side, str) else ""
+        if normalized not in {"LONG", "SHORT"}:
+            raise ValueError("side must be LONG or SHORT")
+        qty, price = Decimal(str(quantity)), Decimal(str(stop_price))
+        if not qty.is_finite() or qty <= 0 or not price.is_finite() or price <= 0:
+            raise ValueError("stop quantity and price must be positive")
+        positions = self.get_futures_positions(symbol=symbol, side=normalized)
+        matches = [
+            row for row in positions if row.get("symbol") == symbol
+            and row.get("side") == normalized
+            and Decimal(str(row.get("position", "0"))) > 0
+        ]
+        if len(matches) != 1 or Decimal(str(matches[0]["position"])) != qty:
+            raise ToobitAPIError("Cannot place B_balanced_3x catastrophe stop: position quantity mismatch")
+        mark = self.get_mark_price(symbol)
+        if (normalized == "LONG" and price >= mark) or (normalized == "SHORT" and price <= mark):
+            raise ToobitAPIError("Catastrophe stop is on the wrong side of current Mark Price")
+        contract = self.get_contract(symbol)
+        minimum, step = contract_quantity_rules(contract)
+        if qty < minimum or qty % step != 0:
+            raise ToobitAPIError("Catastrophe stop quantity violates current contract rules")
+        client_id = "b3x-stop-" + uuid.uuid4().hex[:20]
+        body = {
+            "symbol": symbol,
+            "side": "SELL" if normalized == "LONG" else "BUY",
+            "positionSide": normalized,
+            "type": "STOP_MARKET",
+            "newClientOrderId": client_id,
+            "quantity": format(qty, "f"),
+            "stopPrice": format(price, "f"),
+            "triggerBy": "CONTRACT_PRICE",
+            "category": "USDT",
+        }
+        request_error = None
+        response = None
+        try:
+            response = self._request_v2_json(
+                "POST", "/api/v2/futures/algo-order", body
+            )
+        except Exception as exc:
+            request_error = exc
+        deadline = time.monotonic() + 3.0
+        verified = []
+        last_error = None
+        while time.monotonic() < deadline:
+            try:
+                rows = self.get_open_algo_orders(symbol, stop_category="STOP")
+                verified = [
+                    row for row in rows
+                    if row.get("symbol") == symbol
+                    and row.get("clientOrderId") == client_id
+                    and row.get("type") == "STOP_MARKET"
+                    and row.get("positionSide") == normalized
+                    and row.get("side") == body["side"]
+                    and row.get("status") == "ORDER_NEW"
+                    and row.get("triggerBy") == "CONTRACT_PRICE"
+                    and Decimal(str(row.get("stopPrice", "0"))) == price
+                    and Decimal(str(row.get("origQty", "0"))) == qty
+                ]
+                if len(verified) == 1:
+                    break
+            except Exception as exc:
+                last_error = exc
+            time.sleep(0.15)
+        if len(verified) != 1:
+            raise ToobitAPIError(
+                "B_balanced_3x catastrophe STOP_MARKET was not verified; "
+                f"request_error={request_error}; read_error={last_error}"
+            )
+        return {
+            "verified": True, "order": verified[0],
+            "request_error": str(request_error) if request_error else None,
+        }
+
     def get_commission_rates(self, symbol: str) -> dict[str, Decimal]:
         """Read this account's actual Futures maker/taker fee rates for a symbol."""
         if not symbol or not symbol.strip():
@@ -821,6 +938,8 @@ class ToobitFuturesClient:
         self, symbol: str, side: str, *, allow_live_close: bool = False,
         max_attempts: int = 3, timeout_seconds: float = 12.0,
         require_stop: bool = True, max_slippage: Decimal | str = "0.003",
+        require_isolated: bool = True,
+        algo_stop_category: str = "STOP_PROFIT_LOSS",
     ) -> dict[str, Any]:
         """Close an isolated position using a reconciled CLOSE-side IOC order.
 
@@ -835,6 +954,8 @@ class ToobitFuturesClient:
             raise ValueError("valid symbol and LONG/SHORT side are required")
         if not 1 <= max_attempts <= 5 or not 1 <= timeout_seconds <= 60:
             raise ValueError("invalid close retry/timeout bounds")
+        if algo_stop_category not in {"STOP", "STOP_PROFIT_LOSS"}:
+            raise ValueError("unsupported algo stop category")
 
         deadline = time.monotonic() + timeout_seconds
         attempts: list[dict[str, Any]] = []
@@ -847,14 +968,22 @@ class ToobitFuturesClient:
             ]
             if not matches:
                 # Flat is confirmed: only now may the stale protective stop be removed.
-                algo = self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
-                stops = [
-                    row for row in algo if row.get("symbol") == symbol
-                    and row.get("positionSide") == normalized_side
-                    and row.get("stopOrderType") == "STOP_LOSS"
-                    and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
-                    and row.get("status") == "ORDER_NEW"
-                ]
+                algo = self.get_open_algo_orders(symbol, stop_category=algo_stop_category)
+                if algo_stop_category == "STOP":
+                    stops = [
+                        row for row in algo if row.get("symbol") == symbol
+                        and row.get("positionSide") == normalized_side
+                        and row.get("type") == "STOP_MARKET"
+                        and row.get("status") == "ORDER_NEW"
+                    ]
+                else:
+                    stops = [
+                        row for row in algo if row.get("symbol") == symbol
+                        and row.get("positionSide") == normalized_side
+                        and row.get("stopOrderType") == "STOP_LOSS"
+                        and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                        and row.get("status") == "ORDER_NEW"
+                    ]
                 canceled = []
                 for stop in stops:
                     if not stop.get("orderId"):
@@ -874,7 +1003,7 @@ class ToobitFuturesClient:
             if len(matches) != 1:
                 raise ToobitAPIError("Ambiguous position rows; refusing emergency close")
             position = matches[0]
-            if position.get("marginType") != "ISOLATED":
+            if require_isolated and position.get("marginType") != "ISOLATED":
                 raise ToobitAPIError("Emergency IOC close refused: position is not ISOLATED")
             quantity = Decimal(str(position["position"]))
             available = Decimal(str(position["available"]))
@@ -886,15 +1015,24 @@ class ToobitFuturesClient:
                 )
 
             if require_stop:
-                active = [
-                    row for row in self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
-                    if row.get("symbol") == symbol
-                    and row.get("positionSide") == normalized_side
-                    and row.get("stopOrderType") == "STOP_LOSS"
-                    and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
-                    and row.get("status") == "ORDER_NEW"
-                    and row.get("triggerBy") == "MARK_PRICE"
-                ]
+                active_rows = self.get_open_algo_orders(symbol, stop_category=algo_stop_category)
+                if algo_stop_category == "STOP":
+                    active = [
+                        row for row in active_rows if row.get("symbol") == symbol
+                        and row.get("positionSide") == normalized_side
+                        and row.get("type") == "STOP_MARKET"
+                        and row.get("status") == "ORDER_NEW"
+                        and row.get("triggerBy") == "CONTRACT_PRICE"
+                    ]
+                else:
+                    active = [
+                        row for row in active_rows if row.get("symbol") == symbol
+                        and row.get("positionSide") == normalized_side
+                        and row.get("stopOrderType") == "STOP_LOSS"
+                        and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                        and row.get("status") == "ORDER_NEW"
+                        and row.get("triggerBy") == "MARK_PRICE"
+                    ]
                 if len(active) != 1:
                     raise ToobitAPIError(
                         "Exactly one active Mark Price stop must remain before IOC close"
@@ -981,14 +1119,22 @@ class ToobitFuturesClient:
                 + ("Protective Mark Price stop remains active." if require_stop else "No protective stop is configured by this strategy.")
             )
         # Flat is confirmed; only now remove the obsolete fixed stop.
-        algo = self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS")
-        stops = [
-            row for row in algo if row.get("symbol") == symbol
-            and row.get("positionSide") == normalized_side
-            and row.get("stopOrderType") == "STOP_LOSS"
-            and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
-            and row.get("status") == "ORDER_NEW"
-        ]
+        algo = self.get_open_algo_orders(symbol, stop_category=algo_stop_category)
+        if algo_stop_category == "STOP":
+            stops = [
+                row for row in algo if row.get("symbol") == symbol
+                and row.get("positionSide") == normalized_side
+                and row.get("type") == "STOP_MARKET"
+                and row.get("status") == "ORDER_NEW"
+            ]
+        else:
+            stops = [
+                row for row in algo if row.get("symbol") == symbol
+                and row.get("positionSide") == normalized_side
+                and row.get("stopOrderType") == "STOP_LOSS"
+                and row.get("stopType", "FIXED_STOP") == "FIXED_STOP"
+                and row.get("status") == "ORDER_NEW"
+            ]
         canceled = []
         for stop in stops:
             if not stop.get("orderId"):
@@ -1188,6 +1334,7 @@ class ToobitFuturesClient:
         planned_total_risk_usdt: Decimal | str | int | float | None,
         allow_live_order: bool = False, reconcile_timeout_seconds: float = 3.0,
         max_slippage: Decimal | str = "0.003",
+        strategy_profile: str | None = None,
     ) -> dict[str, Any]:
         """Submit one explicitly enabled IOC opening order and reconcile its final fill.
 
@@ -1212,18 +1359,19 @@ class ToobitFuturesClient:
         if not slip_cap.is_finite() or slip_cap <= 0 or slip_cap >= 1:
             raise ValueError("max_slippage must be positive and below 100%")
 
-        # Recompute the account-wide UTC daily loss immediately before any
-        # opening-order preparation. Missing/partial account data fails closed.
-        risk_timestamp_ms = int(time.time() * 1000)
-        daily_snapshot = self.get_daily_risk_snapshot(timestamp_ms=risk_timestamp_ms)
-        daily_state = update_daily_snapshot(
-            new_daily_state(utc_day_key(risk_timestamp_ms)), **daily_snapshot
-        )
-        if daily_loss_limit_hit(daily_state, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT):
-            raise ToobitAPIError(
-                f"Daily loss limit reached ({DEFAULT_DAILY_LOSS_LIMIT} USDT); "
-                "new entries are blocked until next UTC day"
+        # Generic strategies retain the bot-wide daily gate. B_balanced_3x
+        # follows its own upstream policy and has no imported daily-loss cap.
+        if strategy_profile is None:
+            risk_timestamp_ms = int(time.time() * 1000)
+            daily_snapshot = self.get_daily_risk_snapshot(timestamp_ms=risk_timestamp_ms)
+            daily_state = update_daily_snapshot(
+                new_daily_state(utc_day_key(risk_timestamp_ms)), **daily_snapshot
             )
+            if daily_loss_limit_hit(daily_state, limit_usdt=DEFAULT_DAILY_LOSS_LIMIT):
+                raise ToobitAPIError(
+                    f"Daily loss limit reached ({DEFAULT_DAILY_LOSS_LIMIT} USDT); "
+                    "new entries are blocked until next UTC day"
+                )
 
         contract = self.get_contract(symbol)
         if contract.get("quoteAsset") != "USDT" or contract.get("inverse") is True:
@@ -1263,40 +1411,52 @@ class ToobitFuturesClient:
         if plan.limit_price < minimum_price or plan.limit_price > maximum_price:
             raise ToobitAPIError("IOC price is outside current exchange PRICE_FILTER bounds")
 
-        # Require isolated margin before any entry request.
-        account = self.get_account_leverage(symbol)
-        if account.get("marginType") != "ISOLATED":
-            raise ToobitAPIError("IOC entry refused: account margin mode is not ISOLATED")
-
-        # Enforce the shared account-wide position cap again immediately before
-        # submission. A position on this same symbol always blocks duplicate exposure.
-        positions = self.get_futures_positions()
-        open_positions = [
-            row for row in positions
-            if abs(Decimal(str(row.get("position", "0")))) > 0
-        ]
-        same_symbol_positions = [row for row in open_positions if row.get("symbol") == symbol]
-        if any(row.get("side") != normalized_side for row in same_symbol_positions):
-            raise ToobitAPIError(
-                f"An opposite-side position already exists for {symbol}; refusing to hedge the strategy position"
-            )
-
-        # Pending regular orders and STOP plan orders could independently
-        # create additional exposure, so keep the account-wide gate for them.
-        existing_orders = self.get_open_regular_orders()
-        if len(existing_orders) >= 1000:
-            raise ToobitAPIError("Open-order response reached API page limit; account state is ambiguous")
-        if existing_orders:
-            raise ToobitAPIError("Existing account regular orders found; refusing a new entry")
-        if self.get_open_algo_orders(stop_category="STOP"):
-            raise ToobitAPIError("Existing account conditional entry orders found; refusing a new entry")
-
-        # Existing TP/SL orders protecting current positions are expected.
-        protected_keys = {(row.get("symbol"), row.get("side")) for row in open_positions}
-        orphan_protection = [
-            order for order in self.get_open_algo_orders(stop_category="STOP_PROFIT_LOSS")
-            if (order.get("symbol"), order.get("positionSide")) not in protected_keys
-        ]
+        # B_balanced_3x has its own BTC-only subaccount. It ignores unrelated
+        # symbols/orders but refuses any pre-existing BTC position/order.
+        if strategy_profile == "b_balanced_3x":
+            positions = self.get_futures_positions(symbol=symbol)
+            open_positions = [
+                row for row in positions
+                if row.get("symbol") == symbol
+                and abs(Decimal(str(row.get("position", "0")))) > 0
+            ]
+            if open_positions:
+                raise ToobitAPIError("B_balanced_3x BTC position already exists; refusing duplicate entry")
+            existing_orders = self.get_open_regular_orders(symbol)
+            if len(existing_orders) >= 1000 or existing_orders:
+                raise ToobitAPIError("Existing BTC regular orders found; refusing B_balanced_3x entry")
+            if self.get_open_algo_orders(symbol, stop_category="STOP"):
+                raise ToobitAPIError("Existing BTC plan orders found; refusing B_balanced_3x entry")
+            if self.get_open_algo_orders(symbol, stop_category="STOP_PROFIT_LOSS"):
+                raise ToobitAPIError("Existing BTC TP/SL orders found; refusing B_balanced_3x entry")
+            orphan_protection = []
+        else:
+            # Other strategy profiles retain the pre-existing generic checks.
+            account = self.get_account_leverage(symbol)
+            if account.get("marginType") != "ISOLATED":
+                raise ToobitAPIError("IOC entry refused: account margin mode is not ISOLATED")
+            positions = self.get_futures_positions()
+            open_positions = [
+                row for row in positions
+                if abs(Decimal(str(row.get("position", "0")))) > 0
+            ]
+            same_symbol_positions = [row for row in open_positions if row.get("symbol") == symbol]
+            if any(row.get("side") != normalized_side for row in same_symbol_positions):
+                raise ToobitAPIError(
+                    f"An opposite-side position already exists for {symbol}; refusing to hedge the strategy position"
+                )
+            existing_orders = self.get_open_regular_orders()
+            if len(existing_orders) >= 1000:
+                raise ToobitAPIError("Open-order response reached API page limit; account state is ambiguous")
+            if existing_orders:
+                raise ToobitAPIError("Existing account regular orders found; refusing a new entry")
+            if self.get_open_algo_orders(stop_category="STOP"):
+                raise ToobitAPIError("Existing account conditional entry orders found; refusing a new entry")
+            protected_keys = {(row.get("symbol"), row.get("side")) for row in open_positions}
+            orphan_protection = [
+                order for order in self.get_open_algo_orders(stop_category="STOP_PROFIT_LOSS")
+                if (order.get("symbol"), order.get("positionSide")) not in protected_keys
+            ]
         if orphan_protection:
             raise ToobitAPIError(
                 "Unmatched account TP/SL orders exist; refusing a new entry until reconciled"
