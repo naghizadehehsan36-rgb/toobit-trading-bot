@@ -796,10 +796,32 @@ class ToobitFuturesClient:
                 last_error = exc
             time.sleep(0.15)
         if order is None or order.get("status") not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
-            raise ToobitAPIError(
-                f"Ambiguous B_balanced_3x MARKET entry; do not retry; clientOrderId={client_id}; "
-                f"request_error={request_error}; read_error={last_error}"
-            )
+            # Market orders should normally fill immediately. If Toobit reports
+            # NEW/PARTIALLY_FILLED or read-back timed out, cancel the remainder
+            # by the idempotency key before considering a partial flatten.
+            cancel_error = None
+            try:
+                self.cancel_regular_order(client_order_id=client_id)
+            except Exception as exc:
+                cancel_error = exc
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                try:
+                    candidate = self.get_regular_order(client_order_id=client_id)
+                    if candidate.get("clientOrderId") != client_id or candidate.get("symbol") != symbol:
+                        raise ToobitAPIError("B_balanced_3x cancel reconciliation identity mismatch")
+                    if candidate.get("status") in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+                        order = candidate
+                        break
+                except Exception as exc:
+                    last_error = exc
+                time.sleep(0.15)
+            if order is None or order.get("status") not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+                raise ToobitAPIError(
+                    f"Ambiguous B_balanced_3x MARKET entry; do not retry; "
+                    f"clientOrderId={client_id}; request_error={request_error}; "
+                    f"cancel_error={cancel_error}; read_error={last_error}"
+                )
         executed = Decimal(str(order.get("executedQty", "0")))
         average = Decimal(str(order.get("avgPrice", "0")))
         if not executed.is_finite() or executed < 0 or executed > qty:
