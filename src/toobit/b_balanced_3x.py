@@ -821,10 +821,22 @@ def execute(
                 execution["entry_attempted"] = True
                 _save_execution_state(exec_path, execution)
                 order = api.place_b_balanced_market_entry(SYMBOL, qty)
-                if order["executedQuantity"] <= 0:
+                if order["status"] != "FILLED":
+                    if order["executedQuantity"] > 0:
+                        # Match upstream LiveService: a partial/non-FILLED
+                        # market entry is flattened, never promoted to a live
+                        # strategy position.
+                        partial_close = api.close_b_balanced_market_position(
+                            SYMBOL, require_catastrophe_stop=False
+                        )
+                        report["closed_positions"].append({
+                            "symbol": SYMBOL, "side": "LONG",
+                            "exchange_result": partial_close,
+                            "exit_reason": f"flatten_partial_entry_{order['status']}",
+                        })
                     execution["entry_in_flight"] = False
                     _save_execution_state(exec_path, execution)
-                    raise ToobitAPIError(f"B_balanced_3x entry not filled: {order['status']}")
+                    raise ToobitAPIError(f"B_balanced_3x entry not FILLED: {order['status']}")
                 positions = [
                     row for row in api.get_futures_positions(SYMBOL, "LONG")
                     if row.get("symbol") == SYMBOL and D(str(row.get("position", "0"))) > 0
