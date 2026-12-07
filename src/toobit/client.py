@@ -317,10 +317,6 @@ class ToobitFuturesClient:
         It requires an isolated position, a correctly sided Mark Price trigger,
         and verifies the effective full-position TP/SL order by read-back.
         """
-        if strategy_profile not in {None, "b_balanced_3x"}:
-            raise ValueError("unsupported strategy execution profile")
-        if strategy_profile == "b_balanced_3x" and symbol != "BTC-SWAP-USDT":
-            raise ToobitAPIError("B_balanced_3x is restricted to BTC-SWAP-USDT")
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
         normalized_side = side.upper() if isinstance(side, str) else ""
@@ -1344,6 +1340,10 @@ class ToobitFuturesClient:
         """
         if os.getenv("TOOBIT_LIVE_TRADING_ENABLED", "").lower() != "true" or allow_live_order is not True:
             raise ToobitAPIError("Live order gate is closed; explicit code and environment opt-in are both required")
+        if strategy_profile not in {None, "b_balanced_3x"}:
+            raise ValueError("unsupported strategy execution profile")
+        if strategy_profile == "b_balanced_3x" and symbol != "BTC-SWAP-USDT":
+            raise ToobitAPIError("B_balanced_3x is restricted to BTC-SWAP-USDT")
         if not symbol or not symbol.strip():
             raise ValueError("symbol is required")
         normalized_side = side.upper() if isinstance(side, str) else ""
