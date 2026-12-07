@@ -896,6 +896,20 @@ def execute(
                         "CRITICAL: B_balanced_3x entry outcome is ambiguous; no retry is permitted"
                     ) from reconcile_error
                 if current:
+                    preflight_conflict = any(token in str(exc) for token in (
+                        "BTC position already exists",
+                        "BTC regular orders already exist",
+                        "BTC conditional orders already exist",
+                    ))
+                    if preflight_conflict:
+                        execution["entry_in_flight"] = False
+                        execution["halted"] = True
+                        execution["halt_reason"] = (
+                            "Unowned BTC account activity appeared during B_balanced_3x entry preflight; "
+                            "position/order left untouched for manual reconciliation"
+                        )
+                        _save_execution_state(exec_path, execution)
+                        raise RuntimeError(execution["halt_reason"]) from exc
                     try:
                         # Cancel any remaining BTC entry order before flattening
                         # a partial fill; never leave an unfilled remainder live.
