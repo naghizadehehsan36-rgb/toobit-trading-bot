@@ -1,6 +1,9 @@
 name: Toobit isolated three-account live preflight (read-only)
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
