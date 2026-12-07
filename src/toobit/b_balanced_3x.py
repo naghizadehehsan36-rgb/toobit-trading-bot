@@ -46,8 +46,11 @@ SOURCE_CONFIG = {
     "catastrophe_stop_pct": 0.025,
     "fee_per_side": 0.0005,
     "slip_per_side": 0.0001,
+    "allocation_pct": 1.0,
+    "min_required_usdt": 100.0,
+    "max_cap_usdt": None,
 }
-MIN_REQUIRED_EQUITY_USDT = Decimal("100")
+MIN_REQUIRED_EQUITY_USDT = Decimal(str(SOURCE_CONFIG["min_required_usdt"]))
 D = Decimal
 
 
