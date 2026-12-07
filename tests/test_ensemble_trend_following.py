@@ -62,6 +62,58 @@ class EnsembleStrategyTests(unittest.TestCase):
         self.assertFalse(kwargs["require_stop"])
         self.assertEqual(kwargs["max_slippage"],Decimal("0.00045"))
 
+    def test_entry_does_not_override_exchange_leverage_or_margin_mode(self):
+        from unittest.mock import Mock, patch
+        from toobit.ensemble_trend_following import _open
+        client = Mock()
+        client.get_mark_price.return_value = Decimal("100")
+        client.get_contract.return_value = {
+            "contractMultiplier": "1",
+            "filters": [{"filterType": "LOT_SIZE", "minQty": "0.1", "stepSize": "0.1"}],
+        }
+        client.place_ioc_limit_order.return_value = {
+            "executedQuantity": Decimal("1"),
+            "averageFillPrice": Decimal("100"),
+            "status": "FILLED",
+        }
+        row = {
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "1",
+            "avgPrice": "100", "leverage": "7", "marginType": "CROSSED",
+        }
+        with patch("toobit.ensemble_trend_following._open_positions", side_effect=[[], [row]]):
+            state = empty_state()
+            result = _open(client, state, "BTC-SWAP-USDT", "LONG", Decimal("100"))
+        self.assertEqual(result["action"], "ENTRY")
+        self.assertIn("BTC-SWAP-USDT|LONG", state["positions"])
+        client.set_leverage.assert_not_called()
+        client.ensure_isolated_margin.assert_not_called()
+        client.get_account_leverage.assert_not_called()
+
+    def test_live_scan_does_not_apply_shared_daily_loss_gate(self):
+        import os
+        from unittest.mock import Mock, patch
+        from toobit.ensemble_trend_following import execute
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = str(Path(tmp) / "donchian.json")
+            client = Mock()
+            client.get_futures_positions.return_value = []
+            client.get_futures_balance.return_value = [{
+                "coin": "USDT", "equity": "1000", "availableBalance": "1000",
+            }]
+            scan = {
+                "signals": [], "active": [], "missing_contracts": [],
+                "daily_session_end_ms": 2_000,
+            }
+            with patch.dict(os.environ, {
+                "TOOBIT_LIVE_TRADING_ENABLED": "true",
+                "TOOBIT_AUTO_ENTRY_ENABLED": "true",
+                "TOOBIT_STRATEGY_STATE_PATH": state_path,
+                "TOOBIT_STRATEGY_ID": "ensemble_trend_following",
+            }, clear=False), patch("toobit.ensemble_trend_following.run_scan", return_value=scan):
+                result = execute(client)
+            self.assertEqual(result["mode"], "ENSEMBLE_PORTFOLIO_RECONCILED")
+            client.get_daily_risk_snapshot.assert_not_called()
+
     def test_state_rejects_mismatched_owner_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"ensemble.json"
