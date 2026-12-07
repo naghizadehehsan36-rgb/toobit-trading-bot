@@ -86,22 +86,15 @@ def test_live_dispatches_only_the_mapped_strategy(monkeypatch, tmp_path):
         "closed_positions": [],
         "not_traded_opportunities": [],
     })
-    registry = Mock()
-    registry.load_builtin_strategies = Mock()
-    registry.list_strategies = Mock(return_value=("ensemble_trend_following",))
-    registry.get_strategy_executor = Mock(return_value=executor)
-    monkeypatch.setattr(
-        "toobit.strategies.load_builtin_strategies",
-        registry.load_builtin_strategies,
-    )
-    monkeypatch.setattr(
-        "toobit.strategies.registry.list_strategies",
-        registry.list_strategies,
-    )
-    monkeypatch.setattr(
-        "toobit.strategies.registry.get_strategy_executor",
-        registry.get_strategy_executor,
-    )
+    import toobit.strategies as strategies_package
+    import toobit.strategies.registry as registry_module
+
+    load_builtin = Mock()
+    list_registered = Mock(return_value=("ensemble_trend_following",))
+    get_executor = Mock(return_value=executor)
+    monkeypatch.setattr(strategies_package, "load_builtin_strategies", load_builtin)
+    monkeypatch.setattr(registry_module, "list_strategies", list_registered)
+    monkeypatch.setattr(registry_module, "get_strategy_executor", get_executor)
     assert live_runner.main() == 0
     executor.assert_called_once_with(client, allow_entries=True, allow_exits=True)
     assert (tmp_path / "DONCHIAN" / "ensemble_trend_following.json").exists() is False
