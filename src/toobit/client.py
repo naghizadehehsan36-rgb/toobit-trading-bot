@@ -755,7 +755,7 @@ class ToobitFuturesClient:
         if int(leverage.get("leverage", 0)) != 3:
             raise ToobitAPIError("B_balanced_3x entry requires verified 3x leverage")
         positions = self.get_futures_positions(symbol=symbol)
-        if any(Decimal(str(row.get("position", "0"))) > 0 for row in positions):
+        if any(abs(Decimal(str(row.get("position", "0")))) > 0 for row in positions):
             raise ToobitAPIError("BTC position already exists; refusing duplicate B_balanced_3x entry")
         if self.get_open_regular_orders(symbol):
             raise ToobitAPIError("BTC regular orders already exist; refusing duplicate entry")
@@ -817,12 +817,14 @@ class ToobitFuturesClient:
             raise ToobitAPIError("B_balanced_3x live close gate is closed")
         if symbol != "BTC-SWAP-USDT":
             raise ToobitAPIError("B_balanced_3x supports BTC-SWAP-USDT only")
-        rows = self.get_futures_positions(symbol=symbol, side="LONG")
-        matches = [
-            row for row in rows if row.get("symbol") == symbol
-            and row.get("side") == "LONG"
-            and Decimal(str(row.get("position", "0"))) > 0
+        all_positions = [
+            row for row in self.get_futures_positions(symbol=symbol)
+            if row.get("symbol") == symbol
+            and abs(Decimal(str(row.get("position", "0")))) > 0
         ]
+        if any(str(row.get("side", "")).upper() != "LONG" for row in all_positions):
+            raise ToobitAPIError("A non-LONG BTC position exists; refusing B_balanced_3x close")
+        matches = all_positions
         if not matches:
             # Flat is confirmed; only now may any orphaned strategy stop be canceled.
             orphaned = [
