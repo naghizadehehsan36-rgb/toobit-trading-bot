@@ -58,6 +58,7 @@ jobs:
               sys.exit(1)
 
           failures = []
+          identities = {}
           for label, key_name, secret_name in accounts:
               print(f"===== {label} =====")
               try:
@@ -65,6 +66,24 @@ jobs:
                       api_key=os.environ[key_name],
                       api_secret=os.environ[secret_name],
                   )
+                  # Current API-key identity and permissions; signed GET only.
+                  identity = client._request("GET", "/api/v2/user/query-api", signed=True)
+                  if not isinstance(identity, dict) or identity.get("code") != 200:
+                      raise RuntimeError("Unexpected query-api identity response")
+                  identity_data = identity.get("data")
+                  if not isinstance(identity_data, dict):
+                      raise RuntimeError("query-api identity data missing")
+                  user_id = str(identity_data.get("userId", "")).strip()
+                  master_user_id = str(identity_data.get("masterUserId", "")).strip()
+                  if not user_id or not master_user_id:
+                      raise RuntimeError("query-api did not return userId and masterUserId")
+                  permissions = identity_data.get("permissions", {})
+                  contract_access = (permissions.get("contract") or {}).get("accessMode", "UNKNOWN")
+                  identities[label] = (user_id, master_user_id)
+                  print(f"API-key userId: {user_id}")
+                  print(f"Parent masterUserId: {master_user_id}")
+                  print(f"Contract API accessMode: {contract_access}")
+
                   # All calls below are signed/public GET requests. No POST/PUT/DELETE.
                   exchange = client.get_exchange_info()
                   balances = client.get_futures_balance()
@@ -112,6 +131,24 @@ jobs:
               except Exception as exc:
                   failures.append(label)
                   print(f"Read-only verification for this account: FAIL ({type(exc).__name__}: {str(exc)[:240]})")
+
+          print("===== IDENTITY COMPARISON =====")
+          if len(identities) == 3:
+              user_ids = [value[0] for value in identities.values()]
+              master_ids = [value[1] for value in identities.values()]
+              if len(set(user_ids)) != 3:
+                  failures.append("IDENTITY_DUPLICATE_USER_ID")
+                  print("FAIL: API keys do not resolve to three distinct userIds.")
+              else:
+                  print("PASS: all three API keys resolve to distinct userIds.")
+              if len(set(master_ids)) != 1:
+                  failures.append("IDENTITY_DIFFERENT_PARENT")
+                  print("FAIL: API keys do not share one masterUserId.")
+              else:
+                  print("PASS: all three API keys share the same masterUserId.")
+          else:
+              failures.append("IDENTITY_INCOMPLETE")
+              print("FAIL: identity comparison incomplete; one or more accounts failed.")
 
           print("===== SUMMARY =====")
           if failures:
