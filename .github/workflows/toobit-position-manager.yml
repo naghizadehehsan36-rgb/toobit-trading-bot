@@ -1,80 +1,16 @@
-name: Toobit position manager
+name: RETIRED - legacy parent-account position manager
 
 on:
-  schedule:
-    - cron: "2-59/5 * * * *"
   workflow_dispatch:
-  workflow_run:
-    workflows:
-      - Toobit gated auto-entry cycle
-    types:
-      - completed
-    branches:
-      - main
 
 permissions:
   contents: read
-  actions: read
 
-concurrency:
-  group: toobit-account-state
-  cancel-in-progress: false
-
+# Retired: this workflow used the removed parent-account credentials and
+# unified state. It must not manage positions belonging to any subaccount.
 jobs:
-  manage:
-    if: vars.TOOBIT_POSITION_MANAGER_ENABLED == 'true' && vars.TOOBIT_LIVE_TRADING_ENABLED == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled')
+  retired:
+    if: ${{ false }}
     runs-on: ubuntu-latest
-    timeout-minutes: 4
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Locate previous position state
-        id: previous_state
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python scripts/find_previous_position_artifact.py
-
-      - name: Restore previous position state
-        if: steps.previous_state.outputs.run_id != ''
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ steps.previous_state.outputs.artifact_name }}
-          path: .state
-          run-id: ${{ steps.previous_state.outputs.run_id }}
-          github-token: ${{ github.token }}
-        continue-on-error: false
-
-      - name: Initialize persistent state directory
-        run: mkdir -p .state
-
-      - name: Reconcile daily Supertrend/Bollinger signal exits
-        env:
-          PYTHONPATH: src
-          TOOBIT_DUAL_STRATEGY_ENABLED: 'true'
-          TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
-          TOOBIT_API_SECRET: ${{ secrets.TOOBIT_API_SECRET }}
-          TOOBIT_POSITION_MANAGER_ENABLED: ${{ vars.TOOBIT_POSITION_MANAGER_ENABLED }}
-          TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
-          TOOBIT_POSITION_STATE_PATH: .state/open_position.json
-          TOOBIT_STRATEGY_ID: ${{ vars.TOOBIT_STRATEGY_ID }}
-          TOOBIT_STRATEGY_STATE_PATH: .state/strategy_state.json
-          TOOBIT_DAILY_STATE_PATH: .state/daily_risk.json
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python scripts/manage_position_once.py
-
-      - name: Persist unified bot state
-        if: always() && hashFiles('.state/**') != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: bot-state
-          path: .state/
-          retention-days: 30
-          if-no-files-found: error
-          include-hidden-files: true
+      - run: echo "This legacy parent-account position manager is retired. No trading actions were performed."

@@ -1,76 +1,18 @@
-name: Toobit gated auto-entry cycle
+name: RETIRED - legacy parent-account auto-entry
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: read
 
-concurrency:
-  group: toobit-account-state
-  cancel-in-progress: false
-
+# Retired: this workflow used the removed parent-account credentials and
+# shared dual-strategy portfolio. Live execution is being replaced by the
+# isolated three-subaccount runners. Keep the workflow visible for history,
+# but make accidental/manual execution a no-op.
 jobs:
-  entry-cycle:
+  retired:
+    if: ${{ false }}
     runs-on: ubuntu-latest
-    timeout-minutes: 8
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Locate previous unified bot state
-        id: previous_state
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python scripts/find_previous_position_artifact.py
-
-      - name: Restore previous bot state
-        if: steps.previous_state.outputs.run_id != ''
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ steps.previous_state.outputs.artifact_name }}
-          path: .state
-          run-id: ${{ steps.previous_state.outputs.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Initialize persistent state directory
-        run: mkdir -p .state
-
-      - name: Run signal-to-entry cycle
-        env:
-          PYTHONPATH: src
-          TOOBIT_DUAL_STRATEGY_ENABLED: 'true'
-          TOOBIT_STRATEGY_ID: ${{ vars.TOOBIT_STRATEGY_ID }}
-          TOOBIT_STRATEGY_STATE_PATH: .state/strategy_state.json
-          TOOBIT_POSITION_STATE_PATH: .state/open_position.json
-          TOOBIT_AUTO_ENTRY_ENABLED: ${{ vars.TOOBIT_AUTO_ENTRY_ENABLED }}
-          TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
-          TOOBIT_API_KEY: ${{ secrets.TOOBIT_API_KEY }}
-          TOOBIT_API_SECRET: ${{ secrets.TOOBIT_API_SECRET }}
-        run: python scripts/run_entry_cycle.py | tee entry-report.json
-
-      - name: Notify Telegram about confirmed protected entry
-        if: always() && hashFiles('entry-report.json') != ''
-        env:
-          PYTHONPATH: src
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python scripts/send_entry_notification.py
-
-      - name: Persist strategy portfolio state
-        if: always() && hashFiles('.state/**') != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: bot-state
-          path: .state/
-          retention-days: 30
-          if-no-files-found: error
-          include-hidden-files: true
+      - run: echo "This legacy parent-account workflow is retired. No trading actions were performed."
