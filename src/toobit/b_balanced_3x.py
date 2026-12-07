@@ -708,6 +708,16 @@ def execute(
     if execution.get("halted"):
         raise RuntimeError(f"B_balanced_3x execution halted: {execution.get('halt_reason')}")
     reconciliation = _live_reconcile(api, runner, execution)
+    if reconciliation.get("emergency_close"):
+        runner.save(state_path)
+        _save_execution_state(exec_path, execution)
+        return {
+            "strategy_id": STRATEGY_ID, "mode": "EMERGENCY_FLAT",
+            "symbol": SYMBOL, "reconciliation": reconciliation,
+            "position_state": runner.state.position_state,
+            "live_orders_allowed": False,
+            "reason": "Catastrophe protection could not be restored; position was flattened and no new entry will be attempted this cycle",
+        }
     if no_new_bar:
         runner.save(state_path)
         _save_execution_state(exec_path, execution)
