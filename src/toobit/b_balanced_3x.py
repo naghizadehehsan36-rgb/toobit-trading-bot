@@ -528,8 +528,6 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
         if row.get("symbol") == SYMBOL and row.get("positionSide") == "LONG"
         and row.get("type") == "STOP_MARKET" and row.get("status") == "ORDER_NEW"
     ]
-    if execution.get("halted"):
-        raise ToobitAPIError(f"B_balanced_3x is halted: {execution.get('halt_reason')}")
     if not rows:
         if runner.state.position_state in {"open", "pending_exit"} and runner.state.open_position:
             # The exchange-side catastrophe order or a manual action closed it
@@ -554,7 +552,12 @@ def _live_reconcile(client: ToobitFuturesClient, runner: BBalancedRunner, execut
                     raise ToobitAPIError("Could not cancel orphan B_balanced_3x catastrophe stop")
         if runner.state.position_state in {"open", "pending_exit"}:
             raise ToobitAPIError("B_balanced_3x runner/exchange position reconciliation failed")
+        if execution.get("halted"):
+            execution["halted"] = False
+            execution["halt_reason"] = ""
         return {"exchange_position": "FLAT", "stop_count": 0}
+    if execution.get("halted"):
+        raise ToobitAPIError(f"B_balanced_3x is halted with BTC exposure: {execution.get('halt_reason')}")
     row = rows[0]
     if runner.state.position_state == "pending_entry" and runner.state.pending_order:
         # A process may have stopped after Toobit filled the MARKET entry but
@@ -684,7 +687,9 @@ def execute(
         "not_traded_opportunities": [],
     }
 
-    if any(event.startswith("ENTRY_FILL") for event in events):
+    entry_event = any(event.startswith("ENTRY_FILL") for event in events)
+    exit_event = any(event.startswith("TRADE_CLOSE") for event in events)
+    if entry_event:
         if not allow_entries:
             report["not_traded_opportunities"].append({"symbol": SYMBOL, "reason": "entry permission disabled"})
             runner.state.open_position = None
@@ -701,7 +706,25 @@ def execute(
             runner.state.position_state = "flat"
             runner.state.pending_order = None
         else:
-            assert runner.state.open_position is not None
+            # The source runner can fill and then hit a catastrophe wick in the
+            # same candle. Reconstruct the transient position from its trade
+            # record so the live adapter still protects and closes that fill.
+            if runner.state.open_position is None:
+                if not runner.trades:
+                    raise RuntimeError("B_balanced_3x ENTRY_FILL has no recoverable strategy position")
+                trade = runner.trades[-1]
+                runner.state.open_position = OpenPosition(
+                    entry_bar_ts=_dt(trade.entry_fill_ts),
+                    entry_price=trade.intended_entry_price,
+                    actual_frac=trade.actual_frac,
+                    alpha_stop_level=trade.alpha_stop_level,
+                    catastrophe_stop_level=trade.catastrophe_stop_level,
+                    hold_target=trade.hold_bars_target,
+                    bars_held=trade.hold_bars_actual,
+                    zone_id=trade.zone_id,
+                    zone_entry_number=trade.zone_entry_number,
+                    entry_type=trade.entry_type,
+                )
             equity = available
             notional = equity * D(str(SOURCE_CONFIG["base_frac"]))
             ref_price = D(str(latest.open))
@@ -749,25 +772,56 @@ def execute(
                     if D(str(row.get("position", "0"))) > 0
                 ]
                 if current:
-                    execution["halted"] = True
-                    execution["halt_reason"] = f"entry/protection failure with BTC exposure: {type(exc).__name__}: {exc}"
-                    execution["live_quantity"] = str(current[0]["position"])
-                    execution["live_entry_price"] = str(current[0]["avgPrice"])
-                    execution["live_catastrophe_level"] = str(D(str(current[0]["avgPrice"])) * D("0.975"))
-                    _save_execution_state(exec_path, execution)
-                    raise RuntimeError(
-                        f"CRITICAL: B_balanced_3x has exposure after entry/protection failure; halted: {exc}"
-                    ) from exc
-                raise
-    elif any(event.startswith("TRADE_CLOSE") for event in events):
-        if not allow_exits:
-            raise RuntimeError("B_balanced_3x exit event occurred while exits are disabled")
+                    try:
+                        emergency = api.close_b_balanced_market_position(
+                            SYMBOL, require_catastrophe_stop=False
+                        )
+                        report["closed_positions"].append({
+                            "symbol": SYMBOL, "side": "LONG",
+                            "exchange_result": emergency,
+                            "exit_reason": "emergency_close_after_entry_protection_failure",
+                        })
+                        runner.state.open_position = None
+                        runner.state.position_state = "flat"
+                        runner.state.pending_order = None
+                        execution["stop_order_id"] = None
+                    except Exception as close_error:
+                        execution["halted"] = True
+                        execution["halt_reason"] = (
+                            f"entry/protection failure with BTC exposure; emergency close failed: "
+                            f"{type(close_error).__name__}: {close_error}; original={exc}"
+                        )
+                        execution["live_quantity"] = str(current[0]["position"])
+                        execution["live_entry_price"] = str(current[0]["avgPrice"])
+                        execution["live_catastrophe_level"] = str(D(str(current[0]["avgPrice"])) * D("0.975"))
+                        _save_execution_state(exec_path, execution)
+                        raise RuntimeError(
+                            f"CRITICAL: B_balanced_3x exposure remains after failed protection and emergency close: {close_error}"
+                        ) from close_error
+                else:
+                    # No position exists; keep the engine flat and retry only
+                    # after a fresh strategy signal, never by resubmitting this order.
+                    runner.state.open_position = None
+                    runner.state.position_state = "flat"
+                    runner.state.pending_order = None
+                    if runner.state.current_zone:
+                        runner.state.current_zone.entry_count = max(0, runner.state.current_zone.entry_count - 1)
+                    report["not_traded_opportunities"].append({
+                        "symbol": SYMBOL,
+                        "reason": f"Entry not completed: {type(exc).__name__}: {str(exc)[:180]}",
+                    })
+    if exit_event and allow_exits:
         close = api.close_b_balanced_market_position(SYMBOL, require_catastrophe_stop=True)
         report["closed_positions"].append({
             "symbol": SYMBOL, "side": "LONG", "exchange_result": close,
             "exit_reason": next((x for x in events if x.startswith("TRADE_CLOSE")), "strategy_exit"),
         })
+        runner.state.open_position = None
+        runner.state.position_state = "flat"
+        runner.state.pending_order = None
         execution["stop_order_id"] = None
+    elif exit_event and not allow_exits:
+        raise RuntimeError("B_balanced_3x exit event occurred while exits are disabled")
 
     runner.save(state_path)
     _save_execution_state(exec_path, execution)
