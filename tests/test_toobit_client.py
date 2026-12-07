@@ -417,7 +417,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
         self.client._request.assert_not_called()
 
     def test_b_balanced_exact_leverage_checks_tier_and_preserves_margin_mode(self):
-        self.client.get_contract = Mock(return_value={"contractMultiplier": "1"})
+        self.client.get_contract = Mock(return_value={"contractMultiplier": "1", "quoteAsset": "USDT", "inverse": False, "status": "TRADING"})
         self.client.get_mark_price = Mock(return_value=Decimal("100"))
         self.client.get_risk_limits = Mock(return_value=[
             {"level": 1, "quantity": "1000", "maxLeverage": 20,
@@ -443,6 +443,7 @@ class ToobitFuturesClientTests(unittest.TestCase):
         from unittest.mock import patch
         self.client.get_contract = Mock(return_value={
             "contractMultiplier": "1", "minTradePrecision": "0.001",
+            "quoteAsset": "USDT", "inverse": False, "status": "TRADING",
             "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"}],
         })
         self.client.get_account_leverage = Mock(return_value={"leverage": "3", "marginType": "CROSS"})
