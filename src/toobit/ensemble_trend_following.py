@@ -1,6 +1,6 @@
 """Ensemble Donchian Trend Following, matching the Toobit research specification."""
 from __future__ import annotations
-import os, time
+import os, time, uuid
 from decimal import Decimal
 from typing import Any
 
@@ -118,26 +118,64 @@ def _close(client: Any, symbol: str, side: str) -> dict[str,Any]:
     if result.get("closed") is not True: raise RuntimeError("Exchange did not confirm flat position")
     return result
 
-def _open(client: Any, state: dict, symbol: str, side: str, notional: Decimal) -> dict[str,Any]:
+def _recover_pending_orders(client: Any, state: dict, path: str) -> list[dict[str,Any]]:
+    """Recover persisted Donchian IOC intents by clientOrderId; never resubmit."""
+    recovered=[]
+    for client_id,pending in list(state.get("pending_orders",{}).items()):
+        order=client.get_regular_order(client_order_id=client_id)
+        expected_side="BUY" if pending["side"]=="LONG" else "SELL"
+        if (order.get("clientOrderId")!=client_id or order.get("symbol")!=pending["symbol"]
+                or order.get("positionSide")!=pending["side"] or order.get("side")!=expected_side):
+            raise RuntimeError(f"Pending Donchian order identity mismatch: {client_id}")
+        if order.get("status") not in {"FILLED","CANCELED","REJECTED"}:
+            client.cancel_regular_order(client_order_id=client_id)
+            order=client.get_regular_order(client_order_id=client_id)
+            if order.get("clientOrderId")!=client_id or order.get("status") not in {"FILLED","CANCELED","REJECTED"}:
+                raise RuntimeError(f"Pending Donchian order remains ambiguous: {client_id}")
+        executed=_dec(order.get("executedQty","0"),"recovered executed quantity")
+        if executed>0:
+            rows=_open_positions(client)
+            matches=[row for row in rows if row.get("symbol")==pending["symbol"] and row.get("side")==pending["side"]]
+            if len(matches)!=1:
+                raise RuntimeError(f"Filled Donchian order has no unique exchange position: {client_id}")
+            row=matches[0]; key=f"{pending['symbol']}|{pending['side']}"
+            state["positions"][key]={"symbol":pending["symbol"],"side":pending["side"],
+                "quantity_contracts":str(row["position"]),"entry_price":str(row["avgPrice"]),
+                "opened_at_ms":int(pending.get("created_at_ms",time.time()*1000)),
+                "strategy_id":"ensemble_trend_following"}
+        state["pending_orders"].pop(client_id,None)
+        save_state(path,state)
+        recovered.append({"client_order_id":client_id,"symbol":pending["symbol"],
+            "side":pending["side"],"status":order.get("status"),"executed_quantity":executed})
+    return recovered
+
+def _open(client: Any, state: dict, symbol: str, side: str, notional: Decimal, path: str) -> dict[str,Any]:
     positions=_open_positions(client)
     same=[x for x in positions if x["symbol"]==symbol]
     if same: raise RuntimeError(f"position already exists for {symbol}; ownership conflict")
     if notional<=0: raise ValueError("non-positive notional")
     mark=_dec(client.get_mark_price(symbol),"mark price")
     qty=_quantity_for_notional(client,symbol,notional,mark)
+    client_id="donchian-"+uuid.uuid4().hex[:24]
+    state.setdefault("pending_orders",{})[client_id]={"client_order_id":client_id,
+        "symbol":symbol,"side":side,"quantity_contracts":str(qty),
+        "notional_usdt":str(notional),"created_at_ms":int(time.time()*1000)}
+    save_state(path,state)
     order=client.place_ioc_limit_order(symbol=symbol,side=side,quantity_contracts=qty,
         planned_total_risk_usdt=None,allow_live_order=True,max_slippage=FEE_SLIPPAGE_CAP,
-        enforce_daily_loss_limit=False,require_isolated_margin=False)
+        enforce_daily_loss_limit=False,require_isolated_margin=False,client_order_id=client_id)
     filled=_dec(order.get("executedQuantity","0"),"executed quantity")
-    if filled<=0: return {"symbol":symbol,"side":side,"action":"NOT_FILLED","executed_quantity":D("0"),"order_status":order.get("status")}
+    if filled<=0:
+        state["pending_orders"].pop(client_id,None); save_state(path,state)
+        return {"symbol":symbol,"side":side,"action":"NOT_FILLED","executed_quantity":D("0"),"order_status":order.get("status")}
     rows=_open_positions(client)
     matches=[x for x in rows if x["symbol"]==symbol and x["side"]==side]
     if len(matches)!=1: raise RuntimeError(f"IOC fill on {symbol} could not be uniquely reconciled; do not retry")
-    row=matches[0]
-    key=f"{symbol}|{side}"
+    row=matches[0]; key=f"{symbol}|{side}"
     state["positions"][key]={"symbol":symbol,"side":side,
         "quantity_contracts":str(row["position"]),"entry_price":str(row["avgPrice"]),
         "opened_at_ms":int(time.time()*1000),"strategy_id":"ensemble_trend_following"}
+    state["pending_orders"].pop(client_id,None); save_state(path,state)
     return {"symbol":symbol,"side":side,"action":"ENTRY","executed_quantity":filled,
         "average_entry_price":_dec(order.get("averageFillPrice"),"average fill price"),
         "position_quantity":_dec(row["position"],"position quantity"),"order_status":order.get("status")}
@@ -169,6 +207,7 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
         result.update(mode="PREVIEW_ONLY",reason="Live trading gate closed; no mutations attempted")
         return result
 
+    result["recovered_orders"]=_recover_pending_orders(api,state,path)
     positions=_open_positions(api)
     # Only durable positions in this strategy's own state may be managed.
     for key,owned in list(state["positions"].items()):
@@ -243,7 +282,7 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
                 "reason":"Strategy's ATR allocation or available account margin is exhausted"})
             continue
         try:
-            opened=_open(api,state,symbol,x["side"],notional)
+            opened=_open(api,state,symbol,x["side"],notional,path)
             if opened["executed_quantity"]>0:
                 result["opened_positions"].append(opened)
                 result["entry_orders_sent"]+=1
