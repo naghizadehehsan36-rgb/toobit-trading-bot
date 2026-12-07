@@ -49,9 +49,11 @@ def main() -> int:
         api_secret=os.environ["TOOBIT_API_SECRET"],
     )
     identity = client._request("GET", "/api/v2/user/query-api", signed=True)
-    data = identity.get("data") if isinstance(identity, dict) else None
-    actual_user_id = str((data or {}).get("userId", "")).strip()
-    if identity.get("code") != 200 or actual_user_id != expected["user_id"]:
+    if not isinstance(identity, dict) or identity.get("code") != 200:
+        raise SystemExit(f"FAIL-CLOSED: {account} identity endpoint returned an invalid response")
+    data = identity.get("data")
+    actual_user_id = str((data or {}).get("userId", "")).strip() if isinstance(data, dict) else ""
+    if actual_user_id != expected["user_id"]:
         raise SystemExit(
             f"FAIL-CLOSED: {account} API identity mismatch; expected configured account "
             f"{expected['user_id']}, received {actual_user_id or 'missing'}"
@@ -68,7 +70,7 @@ def main() -> int:
     if strategy_id not in list_strategies():
         report.update({
             "mode": "BLOCKED_NOT_IMPLEMENTED",
-            "reason": "No live/preview executor is registered for this strategy yet.",
+            "reason": "No executor is registered for this strategy yet; no market execution was attempted.",
         })
         print(json.dumps(report, sort_keys=True))
         return 0
@@ -79,6 +81,11 @@ def main() -> int:
     )
     Path(state_path).parent.mkdir(parents=True, exist_ok=True)
     os.environ["TOOBIT_STRATEGY_STATE_PATH"] = state_path
+    # Keep every legacy state namespace account-local as well.
+    os.environ["TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH"] = state_path
+    os.environ["TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH"] = state_path
+    os.environ["TOOBIT_POSITION_STATE_PATH"] = f".state/{account.lower()}/legacy_positions.json"
+
     executor = get_strategy_executor(strategy_id)
     result = executor(client, allow_entries=False, allow_exits=False)
     report["strategy_report"] = result
