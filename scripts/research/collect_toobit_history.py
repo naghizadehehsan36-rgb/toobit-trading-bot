@@ -61,6 +61,10 @@ def fetch_klines(symbol: str, start_ms: int, end_ms: int) -> list[list]:
             rows[int(row[0])] = row
         last = max(int(r[0]) for r in batch)
         next_cursor = last + INTERVAL_MS
+        if last < cursor:
+            # API can repeat the latest completed candle when cursor is in the future.
+            # Keep the row already collected and stop at the available history edge.
+            break
         if next_cursor <= cursor:
             raise RuntimeError(f"Kline pagination did not advance: cursor={cursor}, min_open={min(int(r[0]) for r in batch)}, max_open={last}, rows={len(batch)}, sample={batch[0][:2]!r}; refusing an infinite loop.")
         cursor = next_cursor
