@@ -239,7 +239,9 @@ class BBalancedRunner:
         pos = self.state.open_position
         assert pos is not None
         if funding_rate:
-            self.state.current_trade_funding += -funding_rate * pos.actual_frac
+            funding_pnl = -funding_rate * pos.actual_frac
+            self.state.current_trade_funding += funding_pnl
+            self.state.total_funding_accrued += funding_pnl
         adverse = (pos.entry_price - bar.low) / pos.entry_price
         pos.max_adverse = max(pos.max_adverse, adverse)
         if bar.low <= pos.catastrophe_stop_level:
@@ -684,7 +686,7 @@ def execute(
             "reconciliation": reconciliation, "live_orders_allowed": live_enabled,
         }
     available = _account_available(api)
-    funding_rate = _funding_rate_for_bar(api, latest, available) if runner.state.position_state == "open" else 0.0
+    funding_rate = _funding_rate_for_bar(api, latest, available) if runner.state.position_state in {"open", "pending_entry"} else 0.0
     events = runner.tick(latest, funding_rate)
     report: dict[str, Any] = {
         "strategy_id": STRATEGY_ID, "mode": "B_BALANCED_CYCLE",
@@ -837,7 +839,7 @@ def execute(
     runner.save(state_path)
     _save_execution_state(exec_path, execution)
     report["position_state"] = runner.state.position_state
-    report["open_position_count"] = 1 if runner.state.position_state == "open" else 0
+    report["open_position_count"] = 1 if runner.state.position_state in {"open", "pending_exit"} else 0
     return report
 
 
