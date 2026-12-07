@@ -76,3 +76,30 @@ def test_donchian_pending_ioc_is_recovered_without_resubmission(tmp_path):
     loaded = load_donchian(path)
     assert loaded["pending_orders"] == {}
     assert loaded["positions"]["ETH-SWAP-USDT|SHORT"]["quantity_contracts"] == "0.2"
+
+
+def test_supertrend_exit_uses_reconciled_ioc_close_not_flash_close(tmp_path, monkeypatch):
+    from unittest.mock import Mock, patch
+    from toobit.portfolio import _close_strategy_position
+
+    state = empty_supertrend()
+    state["positions"]["BTC-SWAP-USDT|LONG"] = {
+        "symbol": "BTC-SWAP-USDT", "side": "LONG",
+        "quantity_contracts": "0.1", "entry_price": "100",
+    }
+    path = tmp_path / "stbb-exit.json"
+    save_strategy_state(path, state)
+    monkeypatch.setenv("TOOBIT_STRATEGY_STATE_PATH", str(path))
+    client = Mock()
+    client.close_position_with_ioc_and_preserve_stop.return_value = {"closed": True}
+    with patch("toobit.portfolio._open_positions", return_value=[{
+        "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "0.1",
+    }]):
+        result = _close_strategy_position(client, state, "BTC-SWAP-USDT")
+    assert result["closed"] is True
+    kwargs = client.close_position_with_ioc_and_preserve_stop.call_args.kwargs
+    assert kwargs["allow_live_close"] is True
+    assert kwargs["require_stop"] is False
+    assert kwargs["require_isolated"] is True
+    client.flash_close_position.assert_not_called()
+    client.cancel_position_exit_orders.assert_called_once_with("BTC-SWAP-USDT", "LONG")
