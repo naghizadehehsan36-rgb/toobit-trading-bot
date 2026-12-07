@@ -954,10 +954,23 @@ def execute(
                         execution["entry_in_flight"] = False
                         execution["entry_attempted"] = False
                     except Exception as close_error:
+                        protection_error = None
+                        try:
+                            current_qty = D(str(current[0]["position"]))
+                            current_entry = D(str(current[0]["avgPrice"]))
+                            active_stops = api.get_open_algo_orders(SYMBOL, stop_category="STOP")
+                            if not active_stops:
+                                protected = api.place_b_balanced_catastrophe_stop(
+                                    SYMBOL, "LONG", current_qty, current_entry * D("0.975")
+                                )
+                                execution["stop_order_id"] = protected["order"].get("orderId")
+                        except Exception as protect_error:
+                            protection_error = protect_error
                         execution["halted"] = True
                         execution["halt_reason"] = (
                             f"entry/protection failure with BTC exposure; emergency close failed: "
-                            f"{type(close_error).__name__}: {close_error}; original={exc}"
+                            f"{type(close_error).__name__}: {close_error}; "
+                            f"stop_recovery_error={protection_error}; original={exc}"
                         )
                         execution["live_quantity"] = str(current[0]["position"])
                         execution["live_entry_price"] = str(current[0]["avgPrice"])
