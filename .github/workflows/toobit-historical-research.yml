@@ -44,6 +44,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Validate research scripts compile
+        run: python -m py_compile scripts/research/collect_toobit_history.py scripts/research/backtest_b_balanced_3x.py
+
       - name: Collect public Toobit hourly candles and funding history
         run: |
           python scripts/research/collect_toobit_history.py \
