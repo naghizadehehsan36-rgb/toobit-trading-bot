@@ -357,7 +357,10 @@ def _close_strategy_position(client: Any, state: dict[str, Any], symbol: str) ->
         return {"symbol": symbol, "closed": True, "already_flat": True}
     if row.get("side") != "LONG":
         raise RuntimeError(f"strategy-managed position {symbol} is not LONG")
-    close = client.flash_close_position(symbol, "LONG")
+    close = client.close_position_with_ioc_and_preserve_stop(
+        symbol, "LONG", allow_live_close=True, require_stop=False,
+        require_isolated=True, max_slippage=BACKTEST_SLIPPAGE,
+    )
     if close.get("closed") is not True:
         raise RuntimeError(f"exchange did not confirm strategy exit for {symbol}")
     # Remove legacy protective orders only after exchange-confirmed flat state.
