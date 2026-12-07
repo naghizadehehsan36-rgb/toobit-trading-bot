@@ -416,5 +416,100 @@ class ToobitFuturesClientTests(unittest.TestCase):
             self.client.set_position_take_profit("BTC-SWAP-USDT", "LONG", "104")
         self.client._request.assert_not_called()
 
+    def test_b_balanced_exact_leverage_checks_tier_and_preserves_margin_mode(self):
+        self.client.get_contract = Mock(return_value={"contractMultiplier": "1", "quoteAsset": "USDT", "inverse": False, "status": "TRADING"})
+        self.client.get_mark_price = Mock(return_value=Decimal("100"))
+        self.client.get_risk_limits = Mock(return_value=[
+            {"level": 1, "quantity": "1000", "maxLeverage": 20,
+             "initialMargin": "0.05", "maintainMargin": "0.01"},
+        ])
+        self.client.get_account_leverage = Mock(side_effect=[
+            {"symbolId": "BTC-SWAP-USDT", "leverage": "10", "marginType": "CROSS"},
+            {"symbolId": "BTC-SWAP-USDT", "leverage": "3", "marginType": "CROSS"},
+        ])
+        self.client._assert_no_open_contract_activity = Mock()
+        self.client.ensure_isolated_margin = Mock()
+        self.client.set_leverage = Mock(return_value={"symbolId": "BTC-SWAP-USDT", "leverage": 3})
+        result = self.client.configure_strategy_leverage(
+            "BTC-SWAP-USDT", 3, Decimal("2000")
+        )
+        self.assertEqual(result["configured_leverage"], 3)
+        self.assertEqual(result["margin_mode_preserved"], "CROSS")
+        self.client.set_leverage.assert_called_once_with("BTC-SWAP-USDT", 3)
+        self.client.ensure_isolated_margin.assert_not_called()
+
+    def test_b_balanced_market_entry_uses_market_order_without_generic_daily_gate(self):
+        import os
+        from unittest.mock import patch
+        self.client.get_contract = Mock(return_value={
+            "contractMultiplier": "1", "minTradePrecision": "0.001",
+            "quoteAsset": "USDT", "inverse": False, "status": "TRADING",
+            "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"}],
+        })
+        self.client.get_account_leverage = Mock(return_value={"leverage": "3", "marginType": "CROSS"})
+        self.client.get_mark_price = Mock(return_value=Decimal("100"))
+        self.client.get_risk_limits = Mock(return_value=[
+            {"level": 1, "quantity": "1000", "maxLeverage": 20,
+             "initialMargin": "0.05", "maintainMargin": "0.01"},
+        ])
+        self.client.get_futures_positions = Mock(return_value=[])
+        self.client.get_open_regular_orders = Mock(return_value=[])
+        self.client.get_open_algo_orders = Mock(return_value=[])
+        self.client.get_daily_risk_snapshot = Mock()
+        self.client.get_regular_order = Mock(return_value={
+            "symbol": "BTC-SWAP-USDT", "clientOrderId": "b3x-entry-fixed",
+            "side": "BUY", "positionSide": "LONG", "type": "MARKET",
+            "status": "FILLED", "origQty": "0.1", "executedQty": "0.1", "avgPrice": "100",
+        })
+        self.client._request = Mock(return_value={"code": 200, "data": {"orderId": "1"}})
+        with patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"}), \
+             patch("toobit.client.uuid.uuid4") as uuid4:
+            uuid4.return_value.hex = "fixed"
+            result = self.client.place_b_balanced_market_entry("BTC-SWAP-USDT", "0.1")
+        self.assertEqual(result["executedQuantity"], Decimal("0.1"))
+        self.client._request.assert_called_once()
+        args = self.client._request.call_args.args
+        self.assertEqual(args[0:2], ("POST", "/api/v2/futures/order"))
+        self.assertEqual(args[2]["type"], "MARKET")
+        self.assertEqual(args[2]["positionSide"], "LONG")
+        self.assertTrue(self.client._request.call_args.kwargs["signed"])
+        self.client.get_daily_risk_snapshot.assert_not_called()
+
+    def test_b_balanced_catastrophe_stop_is_contract_price_stop_market(self):
+        import os
+        from unittest.mock import patch
+        self.client.get_futures_positions = Mock(return_value=[{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG", "position": "0.1",
+        }])
+        self.client.get_order_book_snapshot = Mock(return_value=(
+            {"b": [["100", "100"]], "a": [["100.1", "100"]]}, 20
+        ))
+        self.client.get_contract = Mock(return_value={
+            "contractMultiplier": "1", "minTradePrecision": "0.001",
+            "filters": [
+                {"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"},
+                {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+            ],
+        })
+        self.client._request = Mock(return_value={"code": 200, "data": {"orderId": "9"}})
+        self.client.get_open_algo_orders = Mock(return_value=[{
+            "symbol": "BTC-SWAP-USDT", "clientOrderId": "b3x-stop-fixed",
+            "type": "STOP_MARKET", "positionSide": "LONG", "side": "SELL",
+            "status": "ORDER_NEW", "triggerBy": "CONTRACT_PRICE",
+            "stopPrice": "97.5", "origQty": "0.1", "orderId": "9",
+        }])
+        with patch.dict(os.environ, {"TOOBIT_LIVE_TRADING_ENABLED": "true"}), \
+             patch("toobit.client.uuid.uuid4") as uuid4:
+            uuid4.return_value.hex = "fixed"
+            result = self.client.place_b_balanced_catastrophe_stop(
+                "BTC-SWAP-USDT", "LONG", "0.1", "97.5"
+            )
+        self.assertTrue(result["verified"])
+        body = self.client._request.call_args.args[2]
+        self.assertEqual(body["type"], "STOP_MARKET")
+        self.assertEqual(body["triggerBy"], "CONTRACT_PRICE")
+        self.assertEqual(body["side"], "SELL")
+        self.assertEqual(body["positionSide"], "LONG")
+
 if __name__ == "__main__":
     unittest.main()

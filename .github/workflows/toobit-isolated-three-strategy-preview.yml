@@ -1,0 +1,81 @@
+name: Toobit isolated three-strategy preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: toobit-isolated-preview-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-preview:
+    name: "${{ matrix.account }} / ${{ matrix.strategy }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - account: ST_BB
+            strategy: supertrend_bollinger
+            api_key_secret: TOOBIT_ST_BB_API_KEY
+            secret_key_secret: TOOBIT_ST_BB_SECRET_KEY
+            expected_user_id: "298058271"
+          - account: DONCHIAN
+            strategy: ensemble_trend_following
+            api_key_secret: TOOBIT_DONCHIAN_API_KEY
+            secret_key_secret: TOOBIT_DONCHIAN_SECRET_KEY
+            expected_user_id: "129879917"
+          - account: B_BALANCED
+            strategy: b_balanced_3x
+            api_key_secret: TOOBIT_B_BALANCED_API_KEY
+            secret_key_secret: TOOBIT_B_BALANCED_SECRET_KEY
+            expected_user_id: "56479424"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore latest successful account preview state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PREVIOUS_RUN_ID="$(gh run list \
+            --workflow toobit-isolated-three-strategy-preview.yml \
+            --branch "$GITHUB_REF_NAME" --event workflow_dispatch --limit 20 \
+            --json databaseId,status,conclusion \
+            --jq '[.[] | select(.status == "completed" and .conclusion == "success")][0].databaseId // empty')"
+          if [ -n "$PREVIOUS_RUN_ID" ]; then
+            gh run download "$PREVIOUS_RUN_ID" \
+              --name "isolated-preview-${{ matrix.account }}-$PREVIOUS_RUN_ID" \
+              --dir ".state/${{ matrix.account }}" || true
+          fi
+
+      - name: Run isolated read-only strategy preview
+        env:
+          PYTHONPATH: src
+          TOOBIT_ACCOUNT_LABEL: ${{ matrix.account }}
+          TOOBIT_STRATEGY_ID: ${{ matrix.strategy }}
+          TOOBIT_API_KEY: ${{ secrets[matrix.api_key_secret] }}
+          TOOBIT_API_SECRET: ${{ secrets[matrix.secret_key_secret] }}
+          TOOBIT_LIVE_TRADING_ENABLED: "false"
+          TOOBIT_STRATEGY_STATE_PATH: .state/${{ matrix.account }}/${{ matrix.strategy }}.json
+        run: python scripts/run_isolated_strategy_preview.py
+
+      - name: Upload account-specific preview state
+        if: always() && hashFiles('.state/**') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: isolated-preview-${{ matrix.account }}-${{ github.run_id }}
+          path: .state/${{ matrix.account }}/
+          retention-days: 30
+          if-no-files-found: error
+          include-hidden-files: true

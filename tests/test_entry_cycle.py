@@ -243,6 +243,37 @@ class SupertrendPortfolioCycleTests(unittest.TestCase):
         }, clear=False):
             self.assertEqual(_bot_gross_exposure(client, positions), Decimal("300"))
 
+    def test_isolated_strategy_counts_only_its_own_state_namespace(self):
+        super_path = str(Path(self.tmp.name) / "supertrend.json")
+        ensemble_path = str(Path(self.tmp.name) / "ensemble.json")
+        super_state = empty_supertrend_state()
+        super_state["positions"] = {"ETH-SWAP-USDT|LONG": {
+            "symbol": "ETH-SWAP-USDT", "side": "LONG",
+            "quantity_contracts": "1", "entry_price": "100", "opened_at_ms": 1,
+        }}
+        ensemble_state = empty_ensemble_state()
+        ensemble_state["positions"] = {"SOL-SWAP-USDT|SHORT": {
+            "symbol": "SOL-SWAP-USDT", "side": "SHORT",
+            "quantity_contracts": "2", "entry_price": "100",
+        }}
+        save_strategy_state(super_path, super_state)
+        save_ensemble_state(ensemble_path, ensemble_state)
+        positions = [
+            {"symbol": "ETH-SWAP-USDT", "side": "LONG", "position": "1", "positionValue": "100"},
+            {"symbol": "SOL-SWAP-USDT", "side": "SHORT", "position": "2", "positionValue": "200"},
+        ]
+        client = Mock()
+        env = {
+            "TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH": super_path,
+            "TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH": ensemble_path,
+            "TOOBIT_STRATEGY_ID": "supertrend_bollinger",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            self.assertEqual(_bot_gross_exposure(client, positions), Decimal("100"))
+        env["TOOBIT_STRATEGY_ID"] = "ensemble_trend_following"
+        with patch.dict(os.environ, env, clear=False):
+            self.assertEqual(_bot_gross_exposure(client, positions), Decimal("200"))
+
     def test_shared_risk_capacity_is_not_consumed_by_manual_position(self):
         super_path = str(Path(self.tmp.name) / "supertrend.json")
         ensemble_path = str(Path(self.tmp.name) / "ensemble.json")

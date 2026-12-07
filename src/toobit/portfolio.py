@@ -108,20 +108,53 @@ def _gross_exposure(client: Any, positions: list[dict[str, Any]]) -> Decimal:
 
 
 def _bot_managed_positions(positions, *, supertrend_state=None, ensemble_state=None):
-    """Filter exchange positions to those owned by either bot strategy."""
-    if supertrend_state is None:
-        super_path = (os.getenv("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH") or
-                      os.getenv("TOOBIT_STRATEGY_STATE_PATH") or STATE_PATH_DEFAULT)
-        supertrend_state = load_strategy_state(super_path)
-    if ensemble_state is None:
-        from .ensemble_state import load_state as load_ensemble_state
-        ensemble_path = (os.getenv("TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH") or
-                         ".state/strategies/ensemble_trend_following.json")
-        ensemble_state = load_ensemble_state(ensemble_path)
-    owned_keys = set(supertrend_state.get("positions", {}))
-    owned_keys.update(ensemble_state.get("positions", {}))
-    return [row for row in positions if str(row["symbol"]) + "|" + str(row["side"]).upper() in owned_keys]
+    """Return only positions owned by the active strategy/account.
 
+    The legacy dual-account mode may explicitly request both states. In the
+    isolated three-subaccount runner, TOOBIT_STRATEGY_ID selects exactly one
+    owner namespace; the other strategy's state is never loaded or counted.
+    """
+    active_strategy = os.getenv("TOOBIT_STRATEGY_ID", "").strip()
+    if active_strategy == "supertrend_bollinger":
+        if supertrend_state is None:
+            super_path = (
+                os.getenv("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH")
+                or os.getenv("TOOBIT_STRATEGY_STATE_PATH")
+                or STATE_PATH_DEFAULT
+            )
+            supertrend_state = load_strategy_state(super_path)
+        owned_keys = set(supertrend_state.get("positions", {}))
+    elif active_strategy == "ensemble_trend_following":
+        if ensemble_state is None:
+            from .ensemble_state import load_state as load_ensemble_state
+            ensemble_path = (
+                os.getenv("TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH")
+                or os.getenv("TOOBIT_STRATEGY_STATE_PATH")
+                or ".state/strategies/ensemble_trend_following.json"
+            )
+            ensemble_state = load_ensemble_state(ensemble_path)
+        owned_keys = set(ensemble_state.get("positions", {}))
+    else:
+        if supertrend_state is None:
+            super_path = (
+                os.getenv("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH")
+                or os.getenv("TOOBIT_STRATEGY_STATE_PATH")
+                or STATE_PATH_DEFAULT
+            )
+            supertrend_state = load_strategy_state(super_path)
+        if ensemble_state is None:
+            from .ensemble_state import load_state as load_ensemble_state
+            ensemble_path = (
+                os.getenv("TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH")
+                or ".state/strategies/ensemble_trend_following.json"
+            )
+            ensemble_state = load_ensemble_state(ensemble_path)
+        owned_keys = set(supertrend_state.get("positions", {}))
+        owned_keys.update(ensemble_state.get("positions", {}))
+    return [
+        row for row in positions
+        if str(row["symbol"]) + "|" + str(row["side"]).upper() in owned_keys
+    ]
 
 def _bot_gross_exposure(client, positions, *, supertrend_state=None, ensemble_state=None):
     """Gross notional for bot-owned positions only."""
@@ -397,183 +430,170 @@ def _run_supertrend_bollinger_cycle(
         result["open_position_count"] = len(_open_positions(api))
         return result
 
-    now_ms = int(time.time() * 1000)
-    try:
-        daily_locked, daily_pnl = _daily_loss_locked(api, now_ms)
-        result["daily_net_pnl_usdt"] = daily_pnl
-        result["daily_loss_limit_usdt"] = DEFAULT_DAILY_LOSS_LIMIT
-        result["daily_loss_locked"] = daily_locked
-    except Exception as exc:
-        daily_locked = True
-        result["daily_loss_locked"] = True
-        result["daily_risk_error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
+    # No user-global daily-loss lock is applied here. This account runs only
+    # Supertrend + Bollinger; its portfolio constraints come from its own
+    # strategy specification (1x, 20% per asset, 100% gross, no fixed SL/TP).
+    result["daily_loss_gate"] = "NOT_APPLIED"
+    # The bot's 1x allocation counts only positions owned by either strategy.
+    # Manual positions still consume available account margin but do not
+    # consume bot-owned gross allocation and are never modified.
+    positions = _open_positions(api)
+    equity, available = _account_metrics(api, positions)
+    gross = _bot_gross_exposure(api, positions, supertrend_state=state)
+    result["account_equity_usdt"] = equity
+    result["available_balance_usdt"] = available
+    result["gross_exposure_before_usdt"] = gross
+    result["gross_exposure_before_multiple"] = gross / equity
+    result["account_total_gross_exposure_before_usdt"] = _gross_exposure(api, positions)
 
-    if daily_locked:
-        result["not_traded_opportunities"].extend({
-            "symbol": symbol, "reason": "Daily loss limit or daily risk data check blocks new risk"
-        } for symbol in sorted(active_symbols))
+    for row in positions:
+        key = f"{row['symbol']}|LONG"
+        if key not in state["positions"]:
+            result["external_positions"].append({
+                "symbol": row["symbol"], "side": row["side"],
+                "notional_usdt": _position_notional(api, row),
+                "reason": "Untracked/manual position is excluded from bot-owned gross allocation and will not be modified",
+            })
 
-    if not daily_locked:
-        # The bot's 1x allocation counts only positions owned by either strategy.
-        # Manual positions still consume available account margin but do not
-        # consume bot-owned gross allocation and are never modified.
+    # Hard bot-owned 1x ceiling takes precedence over the per-asset
+    # rebalance buffer. If market movement has pushed gross exposure above
+    # equity, reduce bot-managed positions first; unmanaged positions are
+    # counted but never modified.
+    if gross > equity:
+        managed_rows = [
+            row for row in positions
+            if f"{row['symbol']}|LONG" in state["positions"] and row.get("side") == "LONG"
+        ]
+        managed_rows.sort(key=lambda row: _position_notional(api, row), reverse=True)
+        for row in managed_rows:
+            if gross <= equity:
+                break
+            closed = _close_strategy_position(api, state, str(row["symbol"]))
+            result["closed_positions"].append({
+                **closed, "exit_reason": "hard account-wide gross exposure exceeded 1x equity",
+            })
+            positions = _open_positions(api)
+            gross = _bot_gross_exposure(api, positions, supertrend_state=state)
+
+    target_weight = min(MAX_ASSET_WEIGHT, D("1") / D(len(active_symbols))) if active_symbols else D("0")
+    result["target_weight_per_active_symbol"] = target_weight
+
+    for symbol in sorted(active_symbols):
         positions = _open_positions(api)
+        current = _find_position(positions, symbol)
+        key = f"{symbol}|LONG"
+        managed = key in state["positions"]
+        if current is not None and not managed:
+            result["not_traded_opportunities"].append({
+                "symbol": symbol, "reason": "An untracked/manual position already exists; no duplicate exposure opened",
+            })
+            continue
+
+        if current is not None and current.get("side") != "LONG":
+            if managed:
+                closed = _close_strategy_position(api, state, symbol)
+                result["closed_positions"].append({
+                    **closed, "exit_reason": "strategy is long-only; opposite-side position closed",
+                })
+            else:
+                result["not_traded_opportunities"].append({
+                    "symbol": symbol, "reason": "Opposite-side external position prevents strategy entry",
+                })
+                continue
+            current = None
+
         equity, available = _account_metrics(api, positions)
         gross = _bot_gross_exposure(api, positions, supertrend_state=state)
-        result["account_equity_usdt"] = equity
-        result["available_balance_usdt"] = available
-        result["gross_exposure_before_usdt"] = gross
-        result["gross_exposure_before_multiple"] = gross / equity
-        result["account_total_gross_exposure_before_usdt"] = _gross_exposure(api, positions)
-
-        for row in positions:
-            key = f"{row['symbol']}|LONG"
-            if key not in state["positions"]:
-                result["external_positions"].append({
-                    "symbol": row["symbol"], "side": row["side"],
-                    "notional_usdt": _position_notional(api, row),
-                    "reason": "Untracked/manual position is excluded from bot-owned gross allocation and will not be modified",
-                })
-
-        # Hard bot-owned 1x ceiling takes precedence over the per-asset
-        # rebalance buffer. If market movement has pushed gross exposure above
-        # equity, reduce bot-managed positions first; unmanaged positions are
-        # counted but never modified.
-        if gross > equity:
-            managed_rows = [
-                row for row in positions
-                if f"{row['symbol']}|LONG" in state["positions"] and row.get("side") == "LONG"
-            ]
-            managed_rows.sort(key=lambda row: _position_notional(api, row), reverse=True)
-            for row in managed_rows:
-                if gross <= equity:
-                    break
-                closed = _close_strategy_position(api, state, str(row["symbol"]))
+        target_notional = equity * target_weight
+        if current is not None:
+            current_leverage = _d(current.get("leverage", "0"), "position leverage")
+            if current_leverage > D("1.02"):
+                _close_strategy_position(api, state, symbol)
                 result["closed_positions"].append({
-                    **closed, "exit_reason": "hard account-wide gross exposure exceeded 1x equity",
+                    "symbol": symbol, "closed": True,
+                    "exit_reason": "strategy requires 1x leverage; existing position exceeded 1x",
                 })
-                positions = _open_positions(api)
-                gross = _bot_gross_exposure(api, positions, supertrend_state=state)
-
-        target_weight = min(MAX_ASSET_WEIGHT, D("1") / D(len(active_symbols))) if active_symbols else D("0")
-        result["target_weight_per_active_symbol"] = target_weight
-
-        for symbol in sorted(active_symbols):
-            positions = _open_positions(api)
-            current = _find_position(positions, symbol)
-            key = f"{symbol}|LONG"
-            managed = key in state["positions"]
-            if current is not None and not managed:
-                result["not_traded_opportunities"].append({
-                    "symbol": symbol, "reason": "An untracked/manual position already exists; no duplicate exposure opened",
-                })
-                continue
-
-            if current is not None and current.get("side") != "LONG":
-                if managed:
-                    closed = _close_strategy_position(api, state, symbol)
-                    result["closed_positions"].append({
-                        **closed, "exit_reason": "strategy is long-only; opposite-side position closed",
-                    })
-                else:
-                    result["not_traded_opportunities"].append({
-                        "symbol": symbol, "reason": "Opposite-side external position prevents strategy entry",
-                    })
-                    continue
                 current = None
-
-            equity, available = _account_metrics(api, positions)
-            gross = _bot_gross_exposure(api, positions, supertrend_state=state)
-            target_notional = equity * target_weight
-            if current is not None:
-                current_leverage = _d(current.get("leverage", "0"), "position leverage")
-                if current_leverage > D("1.02"):
-                    _close_strategy_position(api, state, symbol)
-                    result["closed_positions"].append({
-                        "symbol": symbol, "closed": True,
-                        "exit_reason": "strategy requires 1x leverage; existing position exceeded 1x",
-                    })
-                    current = None
-                    positions = _open_positions(api)
-                    equity, available = _account_metrics(api, positions)
-                    gross = _bot_gross_exposure(api, positions, supertrend_state=state)
-            if current is not None:
-                current_notional = _position_notional(api, current)
-                current_weight = current_notional / equity
-                if current_weight > target_weight * (D("1") + REBALANCE_BUFFER):
-                    # The research replay moves an overweight name to the lower
-                    # 20% buffer edge. Close/reopen is used because Toobit's
-                    # verified bot API does not expose a safe partial-reduce helper.
-                    _close_strategy_position(api, state, symbol)
-                    positions = _open_positions(api)
-                    equity, available = _account_metrics(api, positions)
-                    gross = _bot_gross_exposure(api, positions, supertrend_state=state)
-                    reduced_target = min(MAX_ASSET_WEIGHT, target_weight * (D("1") - REBALANCE_BUFFER)) * equity
-                    desired = min(reduced_target, max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
-                                   available * D("0.95"))
-                    if desired > 0:
-                        opened = _submit_strategy_order(api, state, symbol, desired)
-                        if opened["executed_quantity"] > 0:
-                            result["rebalanced_positions"].append(opened)
-                            result["entry_orders_sent"] += 1
-                        else:
-                            result["not_traded_opportunities"].append({
-                                "symbol": symbol, "reason": "IOC rebalance order was not filled",
-                            })
+                positions = _open_positions(api)
+                equity, available = _account_metrics(api, positions)
+                gross = _bot_gross_exposure(api, positions, supertrend_state=state)
+        if current is not None:
+            current_notional = _position_notional(api, current)
+            current_weight = current_notional / equity
+            if current_weight > target_weight * (D("1") + REBALANCE_BUFFER):
+                # The research replay moves an overweight name to the lower
+                # 20% buffer edge. Close/reopen is used because Toobit's
+                # verified bot API does not expose a safe partial-reduce helper.
+                _close_strategy_position(api, state, symbol)
+                positions = _open_positions(api)
+                equity, available = _account_metrics(api, positions)
+                gross = _bot_gross_exposure(api, positions, supertrend_state=state)
+                reduced_target = min(MAX_ASSET_WEIGHT, target_weight * (D("1") - REBALANCE_BUFFER)) * equity
+                desired = min(reduced_target, max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
+                               available * D("0.95"))
+                if desired > 0:
+                    opened = _submit_strategy_order(api, state, symbol, desired)
+                    if opened["executed_quantity"] > 0:
+                        result["rebalanced_positions"].append(opened)
+                        result["entry_orders_sent"] += 1
                     else:
                         result["not_traded_opportunities"].append({
-                            "symbol": symbol, "reason": "No remaining 1x gross/available-margin capacity after reducing position",
+                            "symbol": symbol, "reason": "IOC rebalance order was not filled",
                         })
-                elif current_weight < target_weight * (D("1") - REBALANCE_BUFFER):
-                    increased_target = min(MAX_ASSET_WEIGHT, target_weight * (D("1") + REBALANCE_BUFFER)) * equity
-                    delta = min(
-                        max(D("0"), increased_target - current_notional),
-                        max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
-                        available * D("0.95"),
-                    )
-                    if delta > 0:
-                        added = _submit_strategy_order(api, state, symbol, delta, is_add=True)
-                        if added["executed_quantity"] > 0:
-                            result["rebalanced_positions"].append(added)
-                            result["entry_orders_sent"] += 1
-                        else:
-                            result["not_traded_opportunities"].append({
-                                "symbol": symbol, "reason": "IOC add/rebalance order was not filled",
-                            })
-                continue
-
-            # New position: target the exact equal-weight portfolio allocation,
-            # capped by 20% per coin, remaining gross exposure, and free margin.
-            notional = min(
-                target_notional,
-                max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
-                available * D("0.95"),
-            )
-            if notional <= 0:
-                result["not_traded_opportunities"].append({
-                    "symbol": symbol, "reason": "No remaining bot-owned 1x allocation or available account margin",
-                })
-                continue
-            try:
-                opened = _submit_strategy_order(api, state, symbol, notional)
-                if opened["executed_quantity"] > 0:
-                    result["opened_positions"].append(opened)
-                    result["entry_orders_sent"] += 1
                 else:
                     result["not_traded_opportunities"].append({
-                        "symbol": symbol, "reason": "IOC entry was not filled",
+                        "symbol": symbol, "reason": "No remaining 1x gross/available-margin capacity after reducing position",
                     })
-            except Exception as exc:
+            elif current_weight < target_weight * (D("1") - REBALANCE_BUFFER):
+                increased_target = min(MAX_ASSET_WEIGHT, target_weight * (D("1") + REBALANCE_BUFFER)) * equity
+                delta = min(
+                    max(D("0"), increased_target - current_notional),
+                    max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
+                    available * D("0.95"),
+                )
+                if delta > 0:
+                    added = _submit_strategy_order(api, state, symbol, delta, is_add=True)
+                    if added["executed_quantity"] > 0:
+                        result["rebalanced_positions"].append(added)
+                        result["entry_orders_sent"] += 1
+                    else:
+                        result["not_traded_opportunities"].append({
+                            "symbol": symbol, "reason": "IOC add/rebalance order was not filled",
+                        })
+            continue
+
+        # New position: target the exact equal-weight portfolio allocation,
+        # capped by 20% per coin, remaining gross exposure, and free margin.
+        notional = min(
+            target_notional,
+            max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
+            available * D("0.95"),
+        )
+        if notional <= 0:
+            result["not_traded_opportunities"].append({
+                "symbol": symbol, "reason": "No remaining bot-owned 1x allocation or available account margin",
+            })
+            continue
+        try:
+            opened = _submit_strategy_order(api, state, symbol, notional)
+            if opened["executed_quantity"] > 0:
+                result["opened_positions"].append(opened)
+                result["entry_orders_sent"] += 1
+            else:
                 result["not_traded_opportunities"].append({
-                    "symbol": symbol,
-                    "reason": f"{type(exc).__name__}: {str(exc)[:180]}",
+                    "symbol": symbol, "reason": "IOC entry was not filled",
                 })
-                # A failed/ambiguous order ends the cycle: never continue opening
-                # more symbols when account state may be uncertain.
-                result["mode"] = "STRATEGY_EXECUTION_HALTED"
-                result["fatal_error"] = f"Execution halted after {symbol}: {type(exc).__name__}: {str(exc)[:180]}"
-                save_strategy_state(state_path, state)
-                return result
+        except Exception as exc:
+            result["not_traded_opportunities"].append({
+                "symbol": symbol,
+                "reason": f"{type(exc).__name__}: {str(exc)[:180]}",
+            })
+            # A failed/ambiguous order ends the cycle: never continue opening
+            # more symbols when account state may be uncertain.
+            result["mode"] = "STRATEGY_EXECUTION_HALTED"
+            result["fatal_error"] = f"Execution halted after {symbol}: {type(exc).__name__}: {str(exc)[:180]}"
+            save_strategy_state(state_path, state)
+            return result
 
     state["last_processed_session_ms"] = session_end
     save_strategy_state(state_path, state)
