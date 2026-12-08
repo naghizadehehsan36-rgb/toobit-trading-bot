@@ -36,9 +36,24 @@ The helper in time_alignment.py implements this rule. test_time_alignment.py tes
 - [x] Add conservative closed-bar alignment helper and synthetic boundary tests.
 - [ ] Port upstream signal/label logic into this directory, preserving source attribution.
 - [ ] Add regression tests for each audited leakage location.
-- [ ] Collect Toobit OHLCV, mark-price candles and funding where endpoints/history permit; record coverage and gaps.
+- [x] Add a manual, public-data-only Toobit OHLCV/mark-price collector and artifact workflow; collector execution and live API compatibility are still pending.\n- [ ] Execute collection in GitHub Actions; inspect symbol coverage, pagination, candle gaps and endpoint compatibility.\n- [ ] Collect historical funding rates after confirming their exact pagination and retention behavior.
 - [ ] Train CatBoost with fold-local fitting and leakage-safe labels.
 - [ ] Run walk-forward backtest with Toobit-specific costs and execution rules.
 - [ ] Compare results to a simple baseline and publish reproducible artifacts.
 
 No stage after the scaffold is claimed complete.
+
+
+## Data collection (manual, research branch only)
+
+The workflow `.github/workflows/origin-highlander-collect-data.yml` downloads public market data only. It does not use API keys, private account endpoints, or trading permissions.
+
+1. Open **Actions** in GitHub.
+2. Select **Origin Highlander - collect Toobit research data**.
+3. Choose **Run workflow** on branch `research/origin-highlander-toobit`.
+4. Start with a short range (for example 3-7 days) and the default symbol universe.
+5. Download the artifact and inspect `manifest.json` before using any CSV.
+
+The collector writes 1m and 1h OHLCV candles, and 1m/1h mark-price candles unless skipped. It retains only fully closed candles, uses Toobit's exchange-info contract list rather than guessing symbol names, records gaps, and fails closed on stalled pagination or unexpected response shapes. Artifacts expire after 14 days.
+
+**Important:** The collector has not yet been executed against Toobit's live public API. The offline unit tests are not proof that Toobit accepts every requested symbol/interval or that historical coverage is complete. Funding history is not included yet. Do not start a strategy backtest until the artifact manifest and raw data have been independently validated.
