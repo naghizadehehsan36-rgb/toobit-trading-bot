@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
-from unittest.mock import Mock
-
-import pytest
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "run_isolated_strategy_live.py"
@@ -15,88 +16,112 @@ live_runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(live_runner)
 
 
-def _environment(monkeypatch, tmp_path, account="ST_BB", strategy="supertrend_bollinger", live="false"):
-    monkeypatch.setenv("TOOBIT_ACCOUNT_LABEL", account)
-    monkeypatch.setenv("TOOBIT_STRATEGY_ID", strategy)
-    monkeypatch.setenv("TOOBIT_API_KEY", "not-a-real-key")
-    monkeypatch.setenv("TOOBIT_API_SECRET", "not-a-real-secret")
-    monkeypatch.setenv("TOOBIT_ACCOUNT_STATE_DIR", str(tmp_path / account))
-    monkeypatch.setenv("TOOBIT_LIVE_REPORT_PATH", str(tmp_path / "reports" / f"{account}.json"))
-    monkeypatch.setenv("TOOBIT_LIVE_TRADING_ENABLED", live)
+class IsolatedLiveRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.env = patch.dict(os.environ, {}, clear=False)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def configure_environment(
+        self, account="ST_BB", strategy="supertrend_bollinger", live="false"
+    ):
+        os.environ.update({
+            "TOOBIT_ACCOUNT_LABEL": account,
+            "TOOBIT_STRATEGY_ID": strategy,
+            "TOOBIT_API_KEY": "not-a-real-key",
+            "TOOBIT_API_SECRET": "not-a-real-secret",
+            "TOOBIT_ACCOUNT_STATE_DIR": str(self.root / account),
+            "TOOBIT_LIVE_REPORT_PATH": str(self.root / "reports" / f"{account}.json"),
+            "TOOBIT_LIVE_TRADING_ENABLED": live,
+        })
+
+    def client_for(self, user_id):
+        client = Mock()
+        client._request.return_value = {"code": 200, "data": {"userId": user_id}}
+        return client
+
+    def test_closed_gate_verifies_identity_without_running_strategy(self):
+        self.configure_environment()
+        client = self.client_for("298058271")
+        with patch.object(live_runner, "ToobitFuturesClient", return_value=client), \
+             patch.object(live_runner, "_notify", return_value={"status": "sent"}):
+            self.assertEqual(live_runner.main(), 0)
+        state_dir = self.root / "ST_BB"
+        manifest = json.loads((state_dir / "ownership.json").read_text())
+        self.assertEqual(manifest, {
+            "version": 1,
+            "account": "ST_BB",
+            "user_id": "298058271",
+            "strategy_id": "supertrend_bollinger",
+        })
+        self.assertFalse((state_dir / "supertrend_bollinger.json").exists())
+        report = json.loads((self.root / "reports" / "ST_BB.json").read_text())
+        self.assertEqual(report["mode"], "LIVE_GATE_CLOSED")
+        self.assertIs(report["live_orders_allowed"], False)
+
+    def test_wrong_exchange_identity_fails_closed(self):
+        self.configure_environment()
+        client = self.client_for("129879917")
+        with patch.object(live_runner, "ToobitFuturesClient", return_value=client):
+            with self.assertRaisesRegex(SystemExit, "identity mismatch"):
+                live_runner.main()
+        self.assertFalse((self.root / "ST_BB" / "ownership.json").exists())
+
+    def test_state_manifest_mismatch_fails_closed(self):
+        self.configure_environment()
+        state_dir = self.root / "ST_BB"
+        state_dir.mkdir()
+        (state_dir / "ownership.json").write_text(json.dumps({
+            "version": 1,
+            "account": "DONCHIAN",
+            "user_id": "129879917",
+            "strategy_id": "ensemble_trend_following",
+        }))
+        client = self.client_for("298058271")
+        with patch.object(live_runner, "ToobitFuturesClient", return_value=client):
+            with self.assertRaisesRegex(SystemExit, "manifest mismatch"):
+                live_runner.main()
+
+    def test_live_dispatches_only_the_mapped_strategy(self):
+        self.configure_environment(
+            account="DONCHIAN", strategy="ensemble_trend_following", live="true"
+        )
+        client = self.client_for("129879917")
+        executor = Mock(return_value={
+            "mode": "ENSEMBLE_PORTFOLIO_RECONCILED",
+            "entry_orders_sent": 0,
+            "opened_positions": [],
+            "closed_positions": [],
+            "not_traded_opportunities": [],
+        })
+        import toobit.strategies as strategies_package
+        import toobit.strategies.registry as registry_module
+
+        with patch.object(live_runner, "ToobitFuturesClient", return_value=client), \
+             patch.object(live_runner, "_notify", return_value={"status": "sent"}), \
+             patch.object(strategies_package, "load_builtin_strategies") as load_builtin, \
+             patch.object(
+                 registry_module, "list_strategies",
+                 return_value=("ensemble_trend_following",)
+             ), \
+             patch.object(
+                 registry_module, "get_strategy_executor", return_value=executor
+             ):
+            self.assertEqual(live_runner.main(), 0)
+
+        load_builtin.assert_called_once()
+        executor.assert_called_once_with(client, allow_entries=True, allow_exits=True)
+        self.assertFalse(
+            (self.root / "DONCHIAN" / "ensemble_trend_following.json").exists()
+        )
+        report = json.loads(
+            (self.root / "reports" / "DONCHIAN.json").read_text()
+        )
+        self.assertIs(report["completed"], True)
 
 
-def test_closed_gate_verifies_identity_without_running_strategy(monkeypatch, tmp_path):
-    _environment(monkeypatch, tmp_path)
-    client = Mock()
-    client._request.return_value = {"code": 200, "data": {"userId": "298058271"}}
-    monkeypatch.setattr(live_runner, "ToobitFuturesClient", lambda **kwargs: client)
-    monkeypatch.setattr(live_runner, "_notify", lambda *args: {"status": "sent"})
-    assert live_runner.main() == 0
-    state_dir = tmp_path / "ST_BB"
-    manifest = json.loads((state_dir / "ownership.json").read_text())
-    assert manifest == {
-        "version": 1,
-        "account": "ST_BB",
-        "user_id": "298058271",
-        "strategy_id": "supertrend_bollinger",
-    }
-    assert not (state_dir / "supertrend_bollinger.json").exists()
-    report = json.loads((tmp_path / "reports" / "ST_BB.json").read_text())
-    assert report["mode"] == "LIVE_GATE_CLOSED"
-    assert report["live_orders_allowed"] is False
-
-
-def test_wrong_exchange_identity_fails_closed(monkeypatch, tmp_path):
-    _environment(monkeypatch, tmp_path)
-    client = Mock()
-    client._request.return_value = {"code": 200, "data": {"userId": "129879917"}}
-    monkeypatch.setattr(live_runner, "ToobitFuturesClient", lambda **kwargs: client)
-    with pytest.raises(SystemExit, match="identity mismatch"):
-        live_runner.main()
-    assert not (tmp_path / "ST_BB" / "ownership.json").exists()
-
-
-def test_state_manifest_mismatch_fails_closed(monkeypatch, tmp_path):
-    _environment(monkeypatch, tmp_path)
-    state_dir = tmp_path / "ST_BB"
-    state_dir.mkdir()
-    (state_dir / "ownership.json").write_text(json.dumps({
-        "version": 1,
-        "account": "DONCHIAN",
-        "user_id": "129879917",
-        "strategy_id": "ensemble_trend_following",
-    }))
-    client = Mock()
-    client._request.return_value = {"code": 200, "data": {"userId": "298058271"}}
-    monkeypatch.setattr(live_runner, "ToobitFuturesClient", lambda **kwargs: client)
-    with pytest.raises(SystemExit, match="manifest mismatch"):
-        live_runner.main()
-
-
-def test_live_dispatches_only_the_mapped_strategy(monkeypatch, tmp_path):
-    _environment(monkeypatch, tmp_path, live="true")
-    client = Mock()
-    client._request.return_value = {"code": 200, "data": {"userId": "129879917"}}
-    monkeypatch.setattr(live_runner, "ToobitFuturesClient", lambda **kwargs: client)
-    monkeypatch.setattr(live_runner, "_notify", lambda *args: {"status": "sent"})
-    executor = Mock(return_value={
-        "mode": "ENSEMBLE_PORTFOLIO_RECONCILED",
-        "entry_orders_sent": 0,
-        "opened_positions": [],
-        "closed_positions": [],
-        "not_traded_opportunities": [],
-    })
-    import toobit.strategies as strategies_package
-    import toobit.strategies.registry as registry_module
-
-    load_builtin = Mock()
-    list_registered = Mock(return_value=("ensemble_trend_following",))
-    get_executor = Mock(return_value=executor)
-    monkeypatch.setattr(strategies_package, "load_builtin_strategies", load_builtin)
-    monkeypatch.setattr(registry_module, "list_strategies", list_registered)
-    monkeypatch.setattr(registry_module, "get_strategy_executor", get_executor)
-    assert live_runner.main() == 0
-    executor.assert_called_once_with(client, allow_entries=True, allow_exits=True)
-    assert (tmp_path / "DONCHIAN" / "ensemble_trend_following.json").exists() is False
-    report = json.loads((tmp_path / "reports" / "DONCHIAN.json").read_text())
-    assert report["completed"] is True
+if __name__ == "__main__":
+    unittest.main()
