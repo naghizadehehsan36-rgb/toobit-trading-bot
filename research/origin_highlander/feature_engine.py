@@ -124,10 +124,14 @@ def build_feature_row(trade, hourly, btc_4h, tick_size=None):
     htf=_sma_trend(h4,4,act,("Bullish","Bearish","Range"))
     bt=_sma_trend(btcclosed,4,act,("Up","Down","Range"))
     er=max(float(e.high-e.low),1e-10);body=abs(float(e.close-e.open))
-    tick=tick_size or max(float(h1.close.iloc[-1])*1e-5,1e-6);tick4=max(float(h4.close.iloc[-1])*1e-5,1e-6)
-    c=_confluence(h1,act,direction,tick)
-    a1=_nearest(h1,eng+pd.Timedelta(hours=1),1,entry,long,tick);a4=_nearest(h4,eng+pd.Timedelta(hours=1),4,entry,long,tick4)
-    o1=_nearest(h1,eng+pd.Timedelta(hours=1),1,origin,long,tick);o4=_nearest(h4,eng+pd.Timedelta(hours=1),4,origin,long,tick4)
+    act_tick=tick_size or max(float(closed.close.iloc[-1])*1e-5,1e-6)
+    eng_h1=h1.loc[h1.index+pd.Timedelta(hours=1)<=eng+pd.Timedelta(hours=1)]
+    eng_h4=complete_h4(h1,eng+pd.Timedelta(hours=1))
+    eng_tick1=max(float(eng_h1.close.iloc[-1])*1e-5,1e-6) if not eng_h1.empty else act_tick
+    eng_tick4=max(float(eng_h4.close.iloc[-1])*1e-5,1e-6) if not eng_h4.empty else eng_tick1
+    c=_confluence(h1,act,direction,act_tick)
+    a1=_nearest(h1,eng+pd.Timedelta(hours=1),1,entry,long,eng_tick1);a4=_nearest(h4,eng+pd.Timedelta(hours=1),4,entry,long,eng_tick4)
+    o1=_nearest(h1,eng+pd.Timedelta(hours=1),1,origin,long,eng_tick1);o4=_nearest(h4,eng+pd.Timedelta(hours=1),4,origin,long,eng_tick4)
     f={
     "direction":direction,"session":session_of(act.hour),"htf_trend":htf,"btc_trend":bt,"day":act.day_name()[:3],
     "bars_to_activation":int(trade.get("bars_to_activation",activation_bar_index-i)),
