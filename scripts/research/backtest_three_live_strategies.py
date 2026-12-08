@@ -7,7 +7,8 @@ from __future__ import annotations
 import argparse,csv,json,sys
 from datetime import datetime,timezone
 from pathlib import Path
-from collections import Counter\nfrom decimal import Decimal
+from collections import Counter
+from decimal import Decimal
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"src"))
 from toobit.supertrend_bollinger import pair_12h_into_daily,indicator_series
