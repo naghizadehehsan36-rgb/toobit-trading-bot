@@ -1,0 +1,69 @@
+name: Origin Highlander - Toobit historical data
+
+on:
+  push:
+    branches:
+      - research/origin-highlander-toobit-data
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/origin-highlander-data.yml"
+      - "research/origin_highlander/**"
+  workflow_dispatch:
+    inputs:
+      lookback_days:
+        description: "Historical lookback window"
+        required: false
+        default: "120"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: origin-highlander-data
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/origin-highlander-toobit-data
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip requests pandas numpy catboost scikit-learn
+
+      - name: Download Toobit historical candles
+        env:
+          LOOKBACK_DAYS: ${{ github.event.inputs.lookback_days || '120' }}
+        run: python research/origin_highlander/collect_toobit_ohlcv.py
+
+      - name: Upload raw research datasets and manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: origin-highlander-toobit-data-${{ github.run_id }}
+          path: research_data/toobit/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Build Origin First Touch dataset, train CatBoost and run OOS backtest
+        run: python research/origin_highlander/run_oft_research.py
+
+      - name: Upload OFT dataset, models, predictions and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: origin-first-touch-research-${{ github.run_id }}
+          path: research_output/origin_first_touch/
+          if-no-files-found: warn
+          retention-days: 30
