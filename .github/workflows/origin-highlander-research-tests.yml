@@ -22,6 +22,6 @@ jobs:
           python-version: "3.12"
       - name: Run timestamp regression tests
         working-directory: research/origin_highlander
-        run: python -m unittest -v test_time_alignment.py test_event_alignment_regressions.py
+        run: python -m unittest -v test_time_alignment.py test_event_alignment_regressions.py test_strategy_engine.py
       - name: Run offline Toobit collector tests
         run: python -m unittest -v research.origin_highlander.test_data_collector
