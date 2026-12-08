@@ -18,17 +18,26 @@ def dec(value:Any,label:str)->Decimal:
 def underlying(row:dict[str,Any])->str:
  return str(row.get("underlying") or str(row.get("symbol","")).split("-",1)[0]).upper()
 
-def quantity_check(symbol:str,contract:dict[str,Any],mark:Any,budget:Any,*,signal_active:bool,sizing_rule:str)->dict[str,Any]:
+def quantity_check(symbol:str,contract:dict[str,Any],mark:Any,budget:Any,*,signal_active:bool,sizing_rule:str,capacity:Any|None=None)->dict[str,Any]:
  minimum,step=contract_quantity_rules(contract)
  min_valid=(minimum/step).to_integral_value(rounding=ROUND_CEILING)*step
  multiplier=dec(contract.get("contractMultiplier"),"contractMultiplier")
  price=dec(mark,"mark price"); notional_budget=dec(budget,"order budget")
  raw=notional_budget/(price*multiplier) if notional_budget>0 else D("0")
  qty=(raw/step).to_integral_value(rounding=ROUND_DOWN)*step
+ minimum_notional=min_valid*multiplier*price
+ capacity_value=notional_budget if capacity is None else dec(capacity,"remaining capacity")
+ original_qty=qty
+ upsize_required=qty<min_valid
+ if upsize_required and minimum_notional<=capacity_value:
+  qty=min_valid
  return {"symbol":symbol,"signal_active":signal_active,"sizing_rule":sizing_rule,
-  "budget_usdt":str(notional_budget),"mark_price":str(price),"contract_multiplier":str(multiplier),
-  "minimum_quantity":str(min_valid),"quantity_step":str(step),"minimum_order_notional_usdt":str(min_valid*multiplier*price),
-  "rounded_quantity":str(qty),"actual_notional_usdt":str(qty*multiplier*price),
+  "budget_usdt":str(notional_budget),"max_executable_notional_usdt":str(capacity_value),
+  "mark_price":str(price),"contract_multiplier":str(multiplier),
+  "minimum_quantity":str(min_valid),"quantity_step":str(step),"minimum_order_notional_usdt":str(minimum_notional),
+  "rounded_quantity_before_minimum_upsize":str(original_qty),"rounded_quantity":str(qty),
+  "actual_notional_usdt":str(qty*multiplier*price),"minimum_upsize_required":upsize_required,
+  "minimum_upsize_applied":upsize_required and qty>=min_valid,
   "minimum_valid":qty>=min_valid,"would_skip_not_upsize":qty<min_valid}
 def main()->int:
  account=os.environ.get("TOOBIT_ACCOUNT_LABEL","").strip()
@@ -89,8 +98,10 @@ def main()->int:
 
  # Check exchange minimums against the portfolio's sizing budget before a signal arrives.
  if account in {"ST_BB","DONCHIAN"}:
-  from toobit.portfolio import _account_metrics
+  from toobit.portfolio import _account_metrics, _gross_exposure
   equity,available_for_sizing=_account_metrics(client,positions)
+  gross_exposure=_gross_exposure(client,positions)
+  gross_capacity=max(D("0"),equity-gross_exposure)
   if account=="ST_BB":
    active_symbols=set(signal.get("active_long_symbols",[]))
    if active_symbols:
@@ -104,7 +115,8 @@ def main()->int:
    budget=min(equity*weight,available_for_sizing*D("0.95"))
    for symbol in sorted(symbols_to_check):
     quantity_checks.append(quantity_check(symbol,selected[symbol],client.get_mark_price(symbol),budget,
-     signal_active=symbol in active_symbols,sizing_rule=rule))
+     signal_active=symbol in active_symbols,sizing_rule=rule,
+     capacity=min(gross_capacity,available_for_sizing*D("0.95"))))
   else:
    from toobit.ensemble_trend_following import _target_weights
    active_rows=scan["active"]
@@ -120,7 +132,8 @@ def main()->int:
    for symbol in sorted(symbols_to_check):
     budget=min(equity*weights.get(symbol,D("0")),available_for_sizing)
     quantity_checks.append(quantity_check(symbol,selected[symbol],client.get_mark_price(symbol),budget,
-     signal_active=symbol in active_symbols,sizing_rule=rule))
+     signal_active=symbol in active_symbols,sizing_rule=rule,
+     capacity=min(gross_capacity,available_for_sizing)))
  blockers=[]
  if positions: blockers.append("Pre-existing positions detected; ownership/state reconciliation required")
  if regular: blockers.append("Pre-existing regular orders detected; ownership reconciliation required")
