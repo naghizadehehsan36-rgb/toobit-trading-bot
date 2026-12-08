@@ -53,7 +53,7 @@ def portfolio_replay(root, strategy):
     common=sorted(set.intersection(*(set(v) for v in histories.values())))
     if len(common)<102: raise RuntimeError(f"{strategy}: insufficient common daily sessions ({len(common)})")
     weights={}; equity=INITIAL; peak=INITIAL; maxdd=0.0; turnover_total=0.0
-    fees=0.0; slippage=0.0; transitions=0; trade_count=0; wins=0; losses=0
+    fees=0.0; slippage=0.0; transitions=0; trade_count=0; exit_count=0
     closed=[]; prev_prices={}
     for ix,ts in enumerate(common):
         bars={c:histories[c][ts] for c in UNIVERSE}
