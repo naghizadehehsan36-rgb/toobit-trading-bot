@@ -65,6 +65,28 @@ Before a full strategy claim or PF report:
 6. Run synthetic regression tests, then a short Toobit data integration test,
    then full walk-forward OOS.
 
+
+## Independent 54-column feature builder (research implementation)
+`feature_engine.py` now emits five categorical and 49 numeric columns, with a
+fixed schema asserted at runtime. It includes activation timing, H1/H4 and BTC
+trend/momentum/volatility/candle context, and nearest live Highlander level
+snapshots. H4 candles are aggregated only from four contiguous, fully closed
+H1 candles. Highlander state is reconstructed sequentially and queried at the
+activation timestamp; events after that timestamp are excluded.
+
+Important limitation: this is a clean-room, independently defined 54-column
+schema based on the broad feature groups described in the public reference. It
+is **not yet proven to match the upstream model's exact 54 feature names,
+formulas, units, or categorical encodings**. In particular, its candle and
+level metrics are provisional engineering definitions. It must not be used to
+claim model parity or train a purported replica of the upstream CatBoost model.
+The next audit must extract and compare every upstream feature definition,
+then either map it exactly with event-time safeguards or document each
+intentional deviation.
+
+The feature tests include schema cardinality, complete H4 grouping, closed-bar
+eligibility, finite numeric values, and invariance to mutations of future bars.
+
 ## Isolation
 This package has no Toobit private API, account access, credentials, order
 placement, leverage selection, or live bot imports. It is research-only.
