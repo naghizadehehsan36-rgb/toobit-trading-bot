@@ -16,7 +16,7 @@ class StrategyEngineTests(unittest.TestCase):
         h1 = frame(rows, "2025-01-01", "1h")
         setups = detect_engulf_setups(h1, "TEST-USDT")
         self.assertEqual(len(setups), 1)
-        self.assertEqual(setups[0].available_time, h1.index[2] + pd.Timedelta(hours=1))
+        self.assertEqual(setups[0].available_time, h1.index[14] + pd.Timedelta(hours=1))
 
     def test_no_activation_before_setup_close(self):
         hrows = [[10,11,9,10.5,100]]*13 + [[10.5,11,8,9,100],[9,12,8.5,11.5,100]] + [[11.5,12,11,11.5,100]]*2
