@@ -38,6 +38,25 @@ class BBalancedRuleTests(unittest.TestCase):
         self.assertEqual(_rsi([float(x) for x in range(1, 22)], 20), 100.0)
         self.assertIsNone(_rsi([1.0] * 20, 20))
 
+    def test_rsi_samples_only_actual_utc_four_hour_boundaries(self):
+        runner = BBalancedRunner()
+        start = datetime(2026, 12, 1, 1, tzinfo=timezone.utc)
+        bars = [
+            MarketBar(
+                datetime.fromtimestamp(start.timestamp() + i * 3600, timezone.utc),
+                100.0, 101.0, 99.0, float(100 + i), 1.0,
+            )
+            for i in range(100)
+        ]
+        runner.warmup(bars)
+        sampled = [
+            close for close, timestamp in zip(runner.rsi_buffer, runner.rsi_timestamps)
+            if timestamp.minute == 0 and timestamp.second == 0 and timestamp.hour % 4 == 0
+        ]
+        expected = [bar_.close for bar_ in bars if bar_.timestamp.hour % 4 == 0]
+        self.assertEqual(sampled, expected)
+        self.assertEqual(runner.rsi_timestamps[-1], bars[-1].timestamp)
+
     def test_base_entry_and_next_bar_open_fill(self):
         runner = BBalancedRunner()
         runner.state.regime_active = True
@@ -114,6 +133,7 @@ class BBalancedRuleTests(unittest.TestCase):
         self.assertEqual(restored.state.open_position.quantity_contracts, "3")
         self.assertEqual(restored.state.current_zone.zone_id, 4)
         self.assertEqual(restored.rsi_buffer, runner.rsi_buffer)
+        self.assertEqual(restored.rsi_timestamps, runner.rsi_timestamps)
         self.assertEqual(restored.last_bar_ts, runner.last_bar_ts)
 
     def test_live_reconciliation_recovers_only_a_persisted_inflight_entry(self):
@@ -201,6 +221,10 @@ class BBalancedRuleTests(unittest.TestCase):
             runner = BBalancedRunner()
             runner.rsi_buffer = [100.0] * 100
             runner.last_bar_ts = bar(1).timestamp
+            runner.rsi_timestamps = [
+                datetime.fromtimestamp(runner.last_bar_ts.timestamp() - (99 - i) * 3600, timezone.utc)
+                for i in range(100)
+            ]
             runner.save(state_path)
             before = BBalancedRunner.load(state_path)
             same = MarketBar(bar(1).timestamp, 100, 101, 99, 100, 1)
