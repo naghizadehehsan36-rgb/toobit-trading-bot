@@ -62,33 +62,41 @@ def audit_st_bb(root):
     per_symbol={};total_signal_days=0;total_entries=0;total_exits=0
     for coin in UNIVERSE:
         bars=daily_for_coin(root,coin)
-        series=indicator_series(bars)
-        sig=series["long_signal"]
-        entries=sum(1 for i,x in enumerate(sig) if x and (i==0 or not sig[i-1]))
-        exits=sum(1 for i,x in enumerate(sig) if not x and i>0 and sig[i-1])
-        count=sum(bool(x) for x in sig)
+        signals=[]
+        # Live run_scan fetches at most 1,000 12h candles (~500 paired daily bars).
+        for i in range(len(bars)):
+            if i<29:
+                signals.append(False);continue
+            window=bars[max(0,i-499):i+1]
+            signals.append(bool(indicator_series(window)["long_signal"][-1]))
+        entries=sum(1 for i,x in enumerate(signals) if x and (i==0 or not signals[i-1]))
+        exits=sum(1 for i,x in enumerate(signals) if not x and i>0 and signals[i-1])
+        count=sum(bool(x) for x in signals)
+        latest=indicator_series(bars[-500:])
         per_symbol[coin]={"daily_bars":len(bars),"signal_days":count,"entry_transitions":entries,"exit_transitions":exits,
-            "last_signal":bool(sig[-1]),"last_supertrend_direction":series["supertrend_direction"][-1],
-            "last_bollinger_middle":series["bollinger_middle"][-1],"last_true_range_ratio":series["volatility_ratio"][-1]}
+            "last_signal":bool(signals[-1]),"last_supertrend_direction":latest["supertrend_direction"][-1],
+            "last_bollinger_middle":latest["bollinger_middle"][-1],"last_true_range_ratio":latest["volatility_ratio"][-1]}
         total_signal_days+=count;total_entries+=entries;total_exits+=exits
     return {"strategy":"ST_BB / supertrend_bollinger","universe":per_symbol,
         "totals":{"signal_days":total_signal_days,"entry_transitions":total_entries,"exit_transitions":total_exits},
-        "validation":"production indicator_series() and paired daily bars reused directly"}
+        "validation":"production indicator_series() reused on a rolling 500-daily-bar window, matching the live 1,000 x 12h kline cap"}
 
 def audit_donchian(root):
     per_symbol={};total_active=0;total_entries=0;total_exits=0
     for coin in UNIVERSE:
         bars=daily_for_coin(root,coin)
         sides=[];scores=[]
-        for i in range(100,len(bars)):
-            side,atr,score=donchian_signal(bars[:i+1])
+        for i in range(len(bars)):
+            if i<100:
+                sides.append(0);scores.append(0);continue
+            # Live Donchian scan also receives no more than 1,000 12h bars (~500 daily bars).
+            window=bars[max(0,i-499):i+1]
+            side,atr,score=donchian_signal(window)
             sides.append(side);scores.append(score)
-        if not sides:raise ValueError(f"{coin}: insufficient daily bars for Donchian 20/55/100")
         active=sum(1 for x in sides if x)
         entries=sum(1 for i,x in enumerate(sides) if x and (i==0 or not sides[i-1]))
         exits=sum(1 for i,x in enumerate(sides) if not x and i>0 and sides[i-1])
-        # Guard against replay drift: final replay must equal the production current-signal function.
-        final=donchian_signal(bars)
+        final=donchian_signal(bars[-500:])
         if (sides[-1],scores[-1])!=(final[0],final[2]):raise AssertionError(f"{coin}: Donchian replay differs from production _signal")
         per_symbol[coin]={"daily_bars":len(bars),"active_signal_days":active,"entry_transitions":entries,"exit_transitions":exits,
             "last_side":("LONG" if sides[-1]>0 else "SHORT" if sides[-1]<0 else None),"last_vote_score":scores[-1],
@@ -96,7 +104,7 @@ def audit_donchian(root):
         total_active+=active;total_entries+=entries;total_exits+=exits
     return {"strategy":"DONCHIAN / ensemble_trend_following","universe":per_symbol,
         "totals":{"active_signal_days":total_active,"entry_transitions":total_entries,"exit_transitions":total_exits},
-        "validation":"production _signal() reused for every historical daily prefix"}
+        "validation":"production _signal() reused for every historical prefix on a rolling 500-daily-bar window matching live kline limits"}
 
 def audit_b_balanced(root):
     bars=read_hourly(root/"toobit_1h_BTC.csv")
