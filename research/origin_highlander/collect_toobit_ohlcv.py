@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only historical OHLCV collector for the Origin/Highlander research branch.
-
-This script only calls public market-data endpoints. It never authenticates,
-places orders, or reads trading secrets.
-"""
+"""Read-only historical OHLCV collector for the Origin/Highlander research branch."""
 from __future__ import annotations
 
 import csv
@@ -43,16 +39,11 @@ def parse_rows(payload: Any) -> list[list[Any]]:
     rows = []
     for row in payload:
         if isinstance(row, dict):
-            # Accept named-object responses as well as array responses.
             fields = [
-                row.get("openTime", row.get("t")),
-                row.get("open", row.get("o")),
-                row.get("high", row.get("h")),
-                row.get("low", row.get("l")),
-                row.get("close", row.get("c")),
-                row.get("volume", row.get("v")),
-                row.get("closeTime", row.get("T")),
-                row.get("quoteVolume", row.get("q")),
+                row.get("openTime", row.get("t")), row.get("open", row.get("o")),
+                row.get("high", row.get("h")), row.get("low", row.get("l")),
+                row.get("close", row.get("c")), row.get("volume", row.get("v")),
+                row.get("closeTime", row.get("T")), row.get("quoteVolume", row.get("q")),
             ]
         elif isinstance(row, (list, tuple)) and len(row) >= 6:
             fields = list(row[:8])
@@ -67,13 +58,8 @@ def parse_rows(payload: Any) -> list[list[Any]]:
 
 def fetch_page(symbol: str, interval: str, start_ms: int, end_ms: int) -> list[list[Any]]:
     url = f"{BASE_URL}/quote/v1/klines"
-    params = {
-        "symbol": symbol,
-        "interval": interval,
-        "startTime": start_ms,
-        "endTime": end_ms,
-        "limit": LIMIT,
-    }
+    params = {"symbol": symbol, "interval": interval, "startTime": start_ms,
+              "endTime": end_ms, "limit": LIMIT}
     last_error = None
     for attempt in range(6):
         try:
@@ -91,25 +77,20 @@ def collect(symbol: str, interval: str, start_ms: int, end_ms: int) -> dict[str,
     cursor = start_ms
     all_rows: dict[int, list[Any]] = {}
     pages = 0
+    # Explicit bounded windows avoid silently truncating 1h history at Toobit's
+    # 1,000-candle endpoint limit.
     while cursor <= end_ms:
-        rows = fetch_page(symbol, interval, cursor, end_ms)
+        chunk_end = min(cursor + (LIMIT - 1) * step, end_ms)
+        rows = fetch_page(symbol, interval, cursor, chunk_end)
         pages += 1
-        if not rows:
-            break
         for row in rows:
             try:
                 ts = int(float(row[0]))
             except (TypeError, ValueError):
                 continue
-            if start_ms <= ts <= end_ms:
+            if cursor <= ts <= chunk_end:
                 all_rows[ts] = row
-        newest = max(int(float(r[0])) for r in rows if r[0] is not None)
-        next_cursor = newest + step
-        if next_cursor <= cursor:
-            raise RuntimeError(f"Pagination stalled for {symbol} {interval} at {cursor}")
-        cursor = next_cursor
-        if len(rows) < LIMIT:
-            break
+        cursor = chunk_end + step
         time.sleep(0.12)
 
     ordered = [all_rows[k] for k in sorted(all_rows)]
@@ -137,8 +118,7 @@ def main() -> int:
     start = end - timedelta(days=DAYS)
     start_ms = int(start.timestamp() * 1000)
     end_ms = int(end.timestamp() * 1000)
-    results = []
-    failures = []
+    results, failures = [], []
     for symbol in SYMBOLS:
         for interval in INTERVALS:
             try:
@@ -150,16 +130,11 @@ def main() -> int:
                 print(f"ERROR {symbol} {interval}: {exc}", file=sys.stderr)
 
     manifest = {
-        "source": "Toobit public /quote/v1/klines",
-        "base_url": BASE_URL,
+        "source": "Toobit public /quote/v1/klines", "base_url": BASE_URL,
         "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
-        "requested_lookback_days": DAYS,
-        "requested_start_ms": start_ms,
-        "requested_end_ms": end_ms,
-        "symbols": SYMBOLS,
-        "intervals": list(INTERVALS),
-        "results": results,
-        "failures": failures,
+        "requested_lookback_days": DAYS, "requested_start_ms": start_ms,
+        "requested_end_ms": end_ms, "symbols": SYMBOLS,
+        "intervals": list(INTERVALS), "results": results, "failures": failures,
         "complete": not failures and len(results) == len(SYMBOLS) * len(INTERVALS),
     }
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
