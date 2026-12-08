@@ -77,11 +77,17 @@ def main()->int:
   lev=client.get_account_leverage(B_SYMBOL); mark=client.get_mark_price(B_SYMBOL); contract=client.get_contract(B_SYMBOL)
   minimum,step=contract_quantity_rules(contract); multiplier=dec(contract.get("contractMultiplier"),"contractMultiplier")
   min_valid=(minimum/step).to_integral_value(rounding=ROUND_CEILING)*step
-  target=available*D("2"); qty=(target/(mark*multiplier)/step).to_integral_value(rounding=ROUND_DOWN)*step; actual=qty*mark*multiplier
+  target=available*D("2"); qty=(target/(mark*multiplier)/step).to_integral_value(rounding=ROUND_DOWN)*step
+  minimum_notional=min_valid*mark*multiplier
+  minimum_upsize_required=qty<min_valid
+  minimum_margin_and_costs=minimum_notional/D("3")+minimum_notional*D("0.0006")
+  minimum_upsize_applied=minimum_upsize_required and minimum_margin_and_costs<=available
+  if minimum_upsize_applied: qty=min_valid
+  actual=qty*mark*multiplier
   tiers=client.get_leverage_tiers(B_SYMBOL,mark); tier_max=select_max_leverage(B_SYMBOL,target,tiers)
   symbol_clear=not any(p.get("symbol")==B_SYMBOL for p in positions) and not any(o.get("symbol")==B_SYMBOL for o in regular+stops+tpsl)
   leverage_checks.append({"symbol":B_SYMBOL,"current_leverage":int(lev.get("leverage",0)),"margin_type_preserved":lev.get("marginType"),"required_leverage":3,"risk_tier_max_leverage":tier_max,"risk_tier_supports_strategy":tier_max>=3,"can_configure_before_entry":symbol_clear,"note":"Live executor sets and reads back 3x after risk-tier validation; existing margin mode is preserved"})
-  quantity_checks.append({"symbol":B_SYMBOL,"available_balance_usdt":str(available),"target_notional_usdt":str(target),"sizing_rule":"2x available USDT; exchange leverage 3x","mark_price":str(mark),"contract_multiplier":str(multiplier),"minimum_quantity":str(min_valid),"quantity_step":str(step),"rounded_quantity":str(qty),"actual_notional_usdt":str(actual),"minimum_valid":qty>=min_valid,"would_skip_not_upsize":qty<min_valid,"minimum_order_notional_usdt":str(min_valid*multiplier*mark)})
+  quantity_checks.append({"symbol":B_SYMBOL,"available_balance_usdt":str(available),"target_notional_usdt":str(target),"sizing_rule":"2x available USDT; exchange leverage 3x","mark_price":str(mark),"contract_multiplier":str(multiplier),"minimum_quantity":str(min_valid),"quantity_step":str(step),"rounded_quantity":str(qty),"actual_notional_usdt":str(actual),"minimum_order_notional_usdt":str(minimum_notional),"minimum_upsize_required":minimum_upsize_required,"minimum_upsize_applied":minimum_upsize_applied,"required_margin_and_entry_costs_usdt":str(minimum_margin_and_costs),"minimum_valid":qty>=min_valid,"would_skip_not_upsize":qty<min_valid})
  else:
   for symbol in sorted(selected):
    lev=client.get_account_leverage(symbol)
@@ -140,7 +146,7 @@ def main()->int:
  if stops or tpsl: blockers.append("Pre-existing conditional orders detected; ownership reconciliation required")
  if account=="ST_BB" and any(not x["can_configure_before_entry"] for x in leverage_checks): blockers.append("ST_BB has contract activity that prevents safe 1x ISOLATED setup")
  if account=="B_BALANCED" and any(not x["risk_tier_supports_strategy"] or not x["can_configure_before_entry"] for x in leverage_checks): blockers.append("B_BALANCED risk tier does not permit 3x or BTC activity prevents safe leverage setup")
- if any(not x.get("minimum_valid",True) and (x.get("signal_active") or account=="B_BALANCED") for x in quantity_checks): blockers.append("A current entry candidate (or B_BALANCED sizing budget) is below the Toobit minimum quantity; skip, never upsize")
+ if any(not x.get("minimum_valid",True) and (x.get("signal_active") or account=="B_BALANCED") for x in quantity_checks): blockers.append("A current entry candidate cannot meet the Toobit minimum within remaining gross exposure and available-margin capacity")
  report={"account":account,"user_id":actual_id,"strategy_id":strategy_id,"mode":"READ_ONLY_LIVE_PREFLIGHT","live_orders_allowed":False,"orders_submitted":0,"orders_cancelled":0,"positions_modified":0,"available_balance_usdt":str(available),"open_positions":positions,"open_regular_order_count":len(regular),"open_stop_order_count":len(stops),"open_tp_sl_order_count":len(tpsl),"contract_count":len(selected),"missing_contracts":missing,"leverage_checks":leverage_checks,"quantity_checks":quantity_checks,"potential_size_warnings":[x for x in quantity_checks if not x.get("minimum_valid",True) and not x.get("signal_active",False) and account!="B_BALANCED"],"signal_data_check":signal,"blockers":blockers,"ready_for_live_code_review":not blockers,"completed_at_utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
  out=Path(os.environ.get("TOOBIT_PREFLIGHT_REPORT_PATH",f"reports/preflight-{account.lower()}.json")); out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(report,indent=2,sort_keys=True),encoding="utf-8")
  print(json.dumps(report,indent=2,sort_keys=True))
