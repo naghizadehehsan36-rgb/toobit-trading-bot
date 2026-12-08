@@ -117,6 +117,10 @@ class BBalancedRuleTests(unittest.TestCase):
         runner = BBalancedRunner()
         runner.rsi_buffer = [float(x) for x in range(100)]
         runner.last_bar_ts = bar(1).timestamp
+        runner.rsi_timestamps = [
+            datetime.fromtimestamp(runner.last_bar_ts.timestamp() - (99 - i) * 3600, timezone.utc)
+            for i in range(100)
+        ]
         runner.state.position_state = "open"
         runner.state.current_zone = RegimeZone(4, bar(0).timestamp, zone_high=120.0, entry_count=2)
         runner.state.open_position = OpenPosition(
