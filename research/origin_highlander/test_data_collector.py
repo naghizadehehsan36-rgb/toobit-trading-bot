@@ -18,12 +18,12 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result["BTC"]["symbol"], "BTC-SWAP-USDT")
 
     def test_kline_pagination_advances_from_last_open_time(self):
-        first = [[0, "1", "2", "1", "2", "10", 0, "20", 2, "5", "10"]]
-        second = [[60_000, "2", "3", "2", "3", "11", 0, "30", 3, "6", "18"]]
+        first = [[i * 60_000, "1", "2", "1", "2", "10", 0, "20", 2, "5", "10"] for i in range(1000)]
+        second = [[60_000_000, "2", "3", "2", "3", "11", 0, "30", 3, "6", "18"]]
         with patch.object(collector, "get_json", side_effect=[first, second]) as mocked:
-            rows = collector.fetch_klines("BTC-SWAP-USDT", "1m", 0, 120_000)
-        self.assertEqual([r[0] for r in rows], [0, 60_000])
-        self.assertEqual(mocked.call_args_list[1].args[1]["startTime"], 60_000)
+            rows = collector.fetch_klines("BTC-SWAP-USDT", "1m", 0, 60_060_000)
+        self.assertEqual(len(rows), 1001)
+        self.assertEqual(mocked.call_args_list[1].args[1]["startTime"], 60_000_000)
 
     def test_open_candle_is_excluded_at_end_boundary(self):
         rows = [
