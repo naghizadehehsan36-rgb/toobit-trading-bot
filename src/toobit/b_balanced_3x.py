@@ -469,16 +469,27 @@ def _account_available(client: ToobitFuturesClient) -> Decimal:
     return available
 
 
-def _quantity_for_notional(client: ToobitFuturesClient, notional: Decimal, price: Decimal) -> Decimal:
+def _quantity_for_notional(
+    client: ToobitFuturesClient, notional: Decimal, price: Decimal,
+    *, available_balance: Decimal | None = None,
+) -> Decimal:
     contract = client.get_contract(SYMBOL)
     minimum, step = contract_quantity_rules(contract)
     multiplier = D(str(contract["contractMultiplier"]))
+    minimum_valid = (minimum / step).to_integral_value(rounding="ROUND_CEILING") * step
+    minimum_notional = minimum_valid * price * multiplier
     raw = notional / (price * multiplier)
     quantity = (raw / step).to_integral_value(rounding=ROUND_DOWN) * step
-    if quantity < minimum:
-        raise ValueError(
-            f"B_balanced_3x notional {notional} USDT is below Toobit minimum quantity {minimum}"
-        )
+    if quantity < minimum_valid:
+        # B_BALANCED uses 3x exchange leverage; include entry fee/slippage reserve.
+        available = available_balance if available_balance is not None else D("0")
+        required_margin_and_costs = minimum_notional / D(str(SOURCE_CONFIG["exchange_leverage"])) + minimum_notional * D("0.0006")
+        if required_margin_and_costs > available:
+            raise ValueError(
+                f"B_balanced_3x minimum order needs {required_margin_and_costs} USDT "
+                f"margin plus entry cost reserve; only {available} USDT is available"
+            )
+        quantity = minimum_valid
     return quantity
 
 
@@ -833,7 +844,7 @@ def execute(
             notional = equity * D(str(SOURCE_CONFIG["base_frac"]))
             ref_price = D(str(latest.close))
             try:
-                qty = _quantity_for_notional(api, notional, ref_price)
+                qty = _quantity_for_notional(api, notional, ref_price, available_balance=available)
                 api.configure_strategy_leverage(SYMBOL, SOURCE_CONFIG["exchange_leverage"], notional)
                 execution["entry_in_flight"] = True
                 execution["entry_attempted"] = True
