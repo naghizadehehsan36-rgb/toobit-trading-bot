@@ -17,6 +17,18 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(list(result), ["BTC"])
         self.assertEqual(result["BTC"]["symbol"], "BTC-SWAP-USDT")
 
+    def test_exchange_info_futures_base_asset_maps_to_underlying(self):
+        # Actual Toobit futures metadata has baseAsset="BTC-SWAP-USDT"
+        # and underlying="BTC"; requested universe uses the latter.
+        payload = {"contracts": [
+            {"symbol": "BTC-SWAP-USDT", "baseAsset": "BTC-SWAP-USDT",
+             "quoteAsset": "USDT", "underlying": "BTC", "status": "TRADING"},
+        ]}
+        with patch.object(collector, "get_json", return_value=payload):
+            result = collector.contract_map()
+        self.assertIn("BTC", result)
+        self.assertEqual(result["BTC"]["symbol"], "BTC-SWAP-USDT")
+
     def test_kline_pagination_advances_from_last_open_time(self):
         first = [[i * 60_000, "1", "2", "1", "2", "10", 0, "20", 2, "5", "10"] for i in range(1000)]
         second = [[60_000_000, "2", "3", "2", "3", "11", 0, "30", 3, "6", "18"]]
