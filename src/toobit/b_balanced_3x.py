@@ -173,6 +173,7 @@ class BBalancedRunner:
         self.state = RunnerState()
         self.trades: list[TradeRecord] = []
         self.rsi_buffer: list[float] = []
+        self.rsi_timestamps: list[datetime] = []
         self.last_bar_ts: datetime | None = None
 
     def warmup(self, bars: list[MarketBar]) -> None:
@@ -183,7 +184,9 @@ class BBalancedRunner:
             raise RuntimeError("B_balanced_3x has insufficient 4h-aligned RSI history")
         # Match upstream warmup: keep the complete hourly close buffer; the
         # strategy samples closes[::4] on UTC 4h boundaries.
-        self.rsi_buffer = [bar.close for bar in bars][-2000:]
+        retained = bars[-2000:]
+        self.rsi_buffer = [bar.close for bar in retained]
+        self.rsi_timestamps = [bar.timestamp for bar in retained]
         self.last_bar_ts = bars[-1].timestamp
 
     def tick(self, bar: MarketBar, funding_rate: float = 0.0) -> list[str]:
@@ -193,10 +196,10 @@ class BBalancedRunner:
             self._execute_pending(bar, events)
         # 2. Update hourly close buffer.
         self.rsi_buffer.append(bar.close)
+        self.rsi_timestamps.append(bar.timestamp)
         if len(self.rsi_buffer) > 2000:
-            # Keep the slice length divisible by four to preserve the original
-            # closes[::4] sampling phase.
             self.rsi_buffer = self.rsi_buffer[-2000:]
+            self.rsi_timestamps = self.rsi_timestamps[-2000:]
         # 3. Regime update on UTC 4h boundaries.
         if bar.timestamp.hour % 4 == 0 and bar.timestamp.minute == 0:
             self._update_regime(bar, events)
@@ -212,7 +215,12 @@ class BBalancedRunner:
 
     def _update_regime(self, bar: MarketBar, events: list[str]) -> None:
         self.state.last_4h_bar_ts = bar.timestamp
-        sampled = self.rsi_buffer[::4] if len(self.rsi_buffer) >= 4 else self.rsi_buffer
+        # Select actual UTC 4h boundary candles, not every fourth item from
+        # an arbitrary warmup offset. This keeps RSI phase stable across restarts.
+        sampled = [
+            close for close, timestamp in zip(self.rsi_buffer, self.rsi_timestamps)
+            if timestamp.minute == 0 and timestamp.second == 0 and timestamp.hour % 4 == 0
+        ]
         if len(sampled) < SOURCE_CONFIG["regime_rsi_period"] + 1:
             return
         value = _rsi(sampled, SOURCE_CONFIG["regime_rsi_period"])
@@ -374,6 +382,7 @@ class BBalancedRunner:
                 "last_4h_bar_ts": _iso(self.state.last_4h_bar_ts),
             },
             "rsi_buffer": self.rsi_buffer,
+            "rsi_timestamps": [_iso(x) for x in self.rsi_timestamps],
             "last_bar_ts": _iso(self.last_bar_ts),
             "trades": [asdict(x) for x in self.trades[-500:]],
         }
@@ -417,11 +426,25 @@ class BBalancedRunner:
             )
             runner.rsi_buffer = [float(x) for x in payload.get("rsi_buffer", [])]
             runner.last_bar_ts = _dt(payload.get("last_bar_ts"))
+            raw_timestamps = payload.get("rsi_timestamps")
+            if raw_timestamps is not None:
+                runner.rsi_timestamps = [_dt(x) for x in raw_timestamps]
+            elif runner.last_bar_ts is not None and runner.rsi_buffer:
+                # Backward-compatible restoration of pre-fix state: the live
+                # buffer is hourly and ends at last_bar_ts. Reconstruct each
+                # candle's UTC open timestamp so phase-correct RSI can resume.
+                first = runner.last_bar_ts.timestamp() - (len(runner.rsi_buffer) - 1) * 3600
+                runner.rsi_timestamps = [
+                    datetime.fromtimestamp(first + i * 3600, tz=timezone.utc)
+                    for i in range(len(runner.rsi_buffer))
+                ]
             runner.trades = [TradeRecord(**row) for row in payload.get("trades", [])]
             if runner.state.position_state not in {"flat", "pending_entry", "open", "pending_exit"}:
                 raise ValueError("invalid B_balanced_3x position state")
-            if runner.last_bar_ts is None or len(runner.rsi_buffer) < 84:
-                raise ValueError("incomplete B_balanced_3x runner state")
+            if (runner.last_bar_ts is None or len(runner.rsi_buffer) < 84
+                    or len(runner.rsi_timestamps) != len(runner.rsi_buffer)
+                    or runner.rsi_timestamps[-1] != runner.last_bar_ts):
+                raise ValueError("incomplete or misaligned B_balanced_3x RSI state")
             if runner.state.position_state == "open" and runner.state.open_position is None:
                 raise ValueError("open state lacks a durable position")
             if runner.state.position_state == "pending_entry" and runner.state.pending_order is None:
