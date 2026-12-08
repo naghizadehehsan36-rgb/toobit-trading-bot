@@ -83,29 +83,32 @@ def contract_map():
 
 def fetch_klines(symbol: str, interval: str, start_ms: int, end_ms: int):
     step = INTERVAL_MS[interval]
-    cursor = start_ms
+    cursor_end = end_ms - 1
     rows = []
-    while cursor < end_ms:
+    while cursor_end >= start_ms:
         chunk = get_json("/quote/v1/klines", {
             "symbol": symbol, "interval": interval,
-            "startTime": cursor, "endTime": end_ms, "limit": 1000,
+            "startTime": start_ms, "endTime": cursor_end, "limit": 1000,
         })
         if not isinstance(chunk, list):
             raise ApiError(f"unexpected kline response for {symbol} {interval}")
         if not chunk:
             break
-        new_rows = [r for r in chunk if isinstance(r, list) and r and int(r[0]) >= cursor]
+        new_rows = [
+            r for r in chunk
+            if isinstance(r, list) and r
+            and start_ms <= int(r[0]) <= cursor_end
+        ]
         if not new_rows:
-            raise ApiError(f"pagination stalled for {symbol} {interval} at {cursor}")
+            raise ApiError(f"backward pagination stalled for {symbol} {interval} at {cursor_end}")
         rows.extend(new_rows)
-        last_open = max(int(r[0]) for r in new_rows)
-        next_cursor = last_open + step
-        if next_cursor <= cursor:
-            raise ApiError(f"non-advancing pagination for {symbol} {interval}")
-        cursor = next_cursor
-        # Do not stop on a short page: Toobit may cap responses below the
-        # requested limit (observed: 999 rows for limit=1000). Continue from
-        # the last returned candle until the requested range is exhausted.
+        oldest_open = min(int(r[0]) for r in new_rows)
+        if oldest_open <= start_ms:
+            break
+        next_end = oldest_open - 1
+        if next_end >= cursor_end:
+            raise ApiError(f"non-advancing backward pagination for {symbol} {interval}")
+        cursor_end = next_end
         time.sleep(0.12)
     dedup = {int(r[0]): r for r in rows}
     return [dedup[k] for k in sorted(dedup) if k + step <= end_ms]
@@ -113,35 +116,39 @@ def fetch_klines(symbol: str, interval: str, start_ms: int, end_ms: int):
 
 def fetch_mark_klines(symbol: str, interval: str, start_ms: int, end_ms: int):
     step = INTERVAL_MS[interval]
-    cursor = start_ms
+    cursor_end = end_ms - 1
     rows = []
-    while cursor < end_ms:
+
+    def row_time(row):
+        return int(row.get("time", row.get("t", row.get("curId"))))
+
+    while cursor_end >= start_ms:
         payload = get_json("/quote/v1/markPrice/klines", {
             "symbol": symbol, "interval": interval,
-            "from": cursor, "to": end_ms, "limit": 2000,
+            "from": start_ms, "to": cursor_end, "limit": 2000,
         })
         chunk = payload.get("data") if isinstance(payload, dict) else payload
         if not isinstance(chunk, list):
             raise ApiError(f"unexpected mark kline response for {symbol} {interval}")
         if not chunk:
             break
-        def row_time(row):
-            return int(row.get("time", row.get("t", row.get("curId"))))
-        new_rows = [r for r in chunk if isinstance(r, dict) and row_time(r) >= cursor]
+        new_rows = [
+            r for r in chunk if isinstance(r, dict)
+            and start_ms <= row_time(r) <= cursor_end
+        ]
         if not new_rows:
-            raise ApiError(f"mark pagination stalled for {symbol} {interval} at {cursor}")
+            raise ApiError(f"backward mark pagination stalled for {symbol} {interval} at {cursor_end}")
         rows.extend(new_rows)
-        last_open = max(row_time(r) for r in new_rows)
-        next_cursor = last_open + step
-        if next_cursor <= cursor:
-            raise ApiError(f"mark pagination did not advance for {symbol} {interval}")
-        cursor = next_cursor
-        # Do not stop on a short page: the endpoint may return fewer than
-        # the requested limit while older candles still remain.
+        oldest_open = min(row_time(r) for r in new_rows)
+        if oldest_open <= start_ms:
+            break
+        next_end = oldest_open - 1
+        if next_end >= cursor_end:
+            raise ApiError(f"non-advancing backward mark pagination for {symbol} {interval}")
+        cursor_end = next_end
         time.sleep(0.12)
     dedup = {row_time(r): r for r in rows}
     return [dedup[k] for k in sorted(dedup) if k + step <= end_ms]
-
 
 def write_csv_gz(path: Path, header: list[str], rows):
     path.parent.mkdir(parents=True, exist_ok=True)
