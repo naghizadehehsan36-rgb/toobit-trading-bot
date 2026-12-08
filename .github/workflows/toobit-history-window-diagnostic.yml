@@ -1,0 +1,33 @@
+name: Toobit historical window diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/origin-highlander-toobit
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe independent historical windows
+        run: python research/origin_highlander/diagnose_historical_windows.py | tee diagnostic.log
+      - name: Upload diagnostic results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: toobit-history-window-diagnostic-${{ github.run_id }}
+          path: |
+            toobit-history-diagnostic.json
+            diagnostic.log
+          if-no-files-found: warn
+          retention-days: 14
