@@ -29,31 +29,26 @@ class CollectorTests(unittest.TestCase):
         self.assertIn("BTC", result)
         self.assertEqual(result["BTC"]["symbol"], "BTC-SWAP-USDT")
 
-    def test_kline_pagination_advances_from_last_open_time(self):
-        first = [[i * 60_000, "1", "2", "1", "2", "10", 0, "20", 2, "5", "10"] for i in range(1000)]
-        second = [[60_000_000, "2", "3", "2", "3", "11", 0, "30", 3, "6", "18"]]
-        with patch.object(collector, "get_json", side_effect=[first, second]) as mocked:
-            rows = collector.fetch_klines("BTC-SWAP-USDT", "1m", 0, 60_060_000)
-        self.assertEqual(len(rows), 1001)
-        self.assertEqual(mocked.call_args_list[1].args[1]["startTime"], 60_000_000)
-
-    def test_short_kline_page_does_not_stop_pagination(self):
-        first = [[i * 60_000, "1", "2", "1", "2", "10", 0, "20", 2, "5", "10"] for i in range(999)]
-        second = [[999 * 60_000, "2", "3", "2", "3", "11", 0, "30", 3, "6", "18"]]
+    def test_kline_pagination_moves_end_time_backwards(self):
+        first = [[i * 60_000, "1", "2", "1", "2", "10", 0, "20", 2, "5", "10"] for i in range(1, 1000)]
+        second = [[0, "1", "2", "1", "2", "10", 0, "20", 2, "5", "10"]]
         with patch.object(collector, "get_json", side_effect=[first, second]) as mocked:
             rows = collector.fetch_klines("BTC-SWAP-USDT", "1m", 0, 1000 * 60_000)
         self.assertEqual(len(rows), 1000)
         self.assertEqual(mocked.call_count, 2)
-        self.assertEqual(mocked.call_args_list[1].args[1]["startTime"], 999 * 60_000)
+        self.assertEqual(mocked.call_args_list[0].args[1]["startTime"], 0)
+        self.assertEqual(mocked.call_args_list[0].args[1]["endTime"], 1000 * 60_000 - 1)
+        self.assertEqual(mocked.call_args_list[1].args[1]["endTime"], 60_000 - 1)
 
-    def test_short_mark_page_does_not_stop_pagination(self):
-        first = [{"time": i * 60_000, "open": "1", "high": "2", "low": "1", "close": "2"} for i in range(1999)]
-        second = [{"time": 1999 * 60_000, "open": "2", "high": "3", "low": "2", "close": "3"}]
+    def test_short_mark_page_paginates_backwards(self):
+        first = [{"time": i * 60_000, "open": "1", "high": "2", "low": "1", "close": "2"} for i in range(1, 2000)]
+        second = [{"time": 0, "open": "1", "high": "2", "low": "1", "close": "2"}]
         with patch.object(collector, "get_json", side_effect=[{"data": first}, {"data": second}]) as mocked:
             rows = collector.fetch_mark_klines("BTC-SWAP-USDT", "1m", 0, 2000 * 60_000)
         self.assertEqual(len(rows), 2000)
         self.assertEqual(mocked.call_count, 2)
-        self.assertEqual(mocked.call_args_list[1].args[1]["from"], 1999 * 60_000)
+        self.assertEqual(mocked.call_args_list[0].args[1]["from"], 0)
+        self.assertEqual(mocked.call_args_list[1].args[1]["to"], 60_000 - 1)
 
     def test_quality_requires_full_requested_range(self):
         rows = [[0], [60_000], [120_000], [180_000]]
