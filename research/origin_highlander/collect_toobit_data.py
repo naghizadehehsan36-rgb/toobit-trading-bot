@@ -270,6 +270,13 @@ def main():
     print(json.dumps(manifest, indent=2))
     if missing or not manifest["contracts"]:
         return 2
+    if not manifest["complete"]:
+        print(
+            f"INCOMPLETE: {len(incomplete_datasets)} datasets failed full-range validation; "
+            "refusing to report a successful collection.",
+            file=sys.stderr,
+        )
+        return 3
     return 0
 
 
