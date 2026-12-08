@@ -99,7 +99,6 @@ def run_walk_forward(csv_path, output_dir, train_months=6, test_months=3,
             for col in CAT_FEATURES:x[col]=x[col].fillna("Unknown").astype(str)
         yfit=fit.label.astype(int);yval=valid.label.astype(int);yte=test.label.astype(int)
         if yfit.nunique()<2 or yval.nunique()<2:
-        if yfit.nunique()<2 or yval.nunique()<2:
             fold_reports.append({"fold":fold_no,"start":str(ts),"end":str(te_end),
                                  "train_n":len(train),"test_n":len(test),"status":"skipped_single_class_train"})
             continue
