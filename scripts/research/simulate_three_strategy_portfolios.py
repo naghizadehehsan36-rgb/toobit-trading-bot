@@ -59,9 +59,10 @@ def portfolio_replay(root, strategy):
         bars={c:histories[c][ts] for c in UNIVERSE}
         if ix:
             pnl_pct=0.0
-            for c,w in weights.items():
-                prev=histories[c][common[ix-1]]["close"]
-                now=bars[c]["close"]
+            for symbol,w in weights.items():
+                coin=symbol.split("-",1)[0]
+                prev=histories[coin][common[ix-1]]["close"]
+                now=bars[coin]["close"]
                 pnl_pct += w*(now/prev-1)
             equity *= max(0.0,1+pnl_pct)
             for c in UNIVERSE:
