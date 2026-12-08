@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Historical signal replay of the exact current Toobit live strategy signal engines.
+
+This is a read-only signal/entry-condition audit, not a fill-accurate PnL simulator.
+"""
+from __future__ import annotations
+import argparse,csv,json,sys
+from datetime import datetime,timezone
+from pathlib import Path
+from collections import Counter
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"src"))
+from toobit.supertrend_bollinger import pair_12h_into_daily,indicator_series
+from toobit.ensemble_trend_following import _signal as donchian_signal
+from toobit.b_balanced_3x import BBalancedRunner,MarketBar,SOURCE_CONFIG
+
+UNIVERSE=("BTC","DOGE","ETH","HYPE","LINK","SOL","SUI","VVV","XPL","XRP","ZEC")
+HOUR_MS=3_600_000
+TWELVE_HOURS_MS=12*HOUR_MS
+
+def load_rows(path):
+    with path.open(newline="",encoding="utf-8") as f:return list(csv.DictReader(f))
+
+def read_12h(path):
+    rows=load_rows(path)
+    if not rows:raise ValueError(f"no 12h history: {path.name}")
+    out=[]
+    for r in rows:
+        t=int(r["open_time_ms"])
+        out.append([t,r["open"],r["high"],r["low"],r["close"],r["volume"],r.get("close_time_ms",""),r["quote_volume"]])
+    return out
+
+def read_hourly(path):
+    rows=load_rows(path)
+    bars=[]
+    for r in rows:
+        ts=datetime.fromtimestamp(int(r["open_time_ms"])/1000,timezone.utc)
+        vals=[float(r[k]) for k in ("open","high","low","close","volume")]
+        if any(v<=0 for v in vals[:4]):raise ValueError("non-positive BTC hourly OHLC")
+        bars.append(MarketBar(ts,*vals))
+    if len(bars)<250:raise ValueError(f"only {len(bars)} BTC 1h bars; 250 required for live warm-up")
+    for a,b in zip(bars,bars[1:]):
+        if int((b.timestamp-a.timestamp).total_seconds()*1000)!=HOUR_MS:raise ValueError("BTC 1h history has a gap")
+    return bars
+
+def read_funding(path):
+    if not path.exists():return {},{"coverage":"unavailable","records":0}
+    rows=load_rows(path);out={}
+    for r in rows:
+        try:out[int(r["settle_time_ms"])]=float(r["settle_rate"])
+        except (ValueError,TypeError,KeyError):continue
+    return out,{"coverage":"latest_page_only_or_exhausted","records":len(out)}
+
+def daily_for_coin(root,coin):
+    raw=read_12h(root/f"toobit_12h_{coin}.csv")
+    last_open=max(int(r[0]) for r in raw)
+    server_time=last_open+TWELVE_HOURS_MS+1
+    bars=pair_12h_into_daily(raw,server_time_ms=server_time)
+    return bars
+
+def audit_st_bb(root):
+    per_symbol={};total_signal_days=0;total_entries=0;total_exits=0
+    for coin in UNIVERSE:
+        bars=daily_for_coin(root,coin)
+        series=indicator_series(bars)
+        sig=series["long_signal"]
+        entries=sum(1 for i,x in enumerate(sig) if x and (i==0 or not sig[i-1]))
+        exits=sum(1 for i,x in enumerate(sig) if not x and i>0 and sig[i-1])
+        count=sum(bool(x) for x in sig)
+        per_symbol[coin]={"daily_bars":len(bars),"signal_days":count,"entry_transitions":entries,"exit_transitions":exits,
+            "last_signal":bool(sig[-1]),"last_supertrend_direction":series["supertrend_direction"][-1],
+            "last_bollinger_middle":series["bollinger_middle"][-1],"last_true_range_ratio":series["volatility_ratio"][-1]}
+        total_signal_days+=count;total_entries+=entries;total_exits+=exits
+    return {"strategy":"ST_BB / supertrend_bollinger","universe":per_symbol,
+        "totals":{"signal_days":total_signal_days,"entry_transitions":total_entries,"exit_transitions":total_exits},
+        "validation":"production indicator_series() and paired daily bars reused directly"}
+
+def audit_donchian(root):
+    per_symbol={};total_active=0;total_entries=0;total_exits=0
+    for coin in UNIVERSE:
+        bars=daily_for_coin(root,coin)
+        sides=[];scores=[]
+        for i in range(100,len(bars)):
+            side,atr,score=donchian_signal(bars[:i+1])
+            sides.append(side);scores.append(score)
+        if not sides:raise ValueError(f"{coin}: insufficient daily bars for Donchian 20/55/100")
+        active=sum(1 for x in sides if x)
+        entries=sum(1 for i,x in enumerate(sides) if x and (i==0 or not sides[i-1]))
+        exits=sum(1 for i,x in enumerate(sides) if not x and i>0 and sides[i-1])
+        # Guard against replay drift: final replay must equal the production current-signal function.
+        final=donchian_signal(bars)
+        if (sides[-1],scores[-1])!=(final[0],final[2]):raise AssertionError(f"{coin}: Donchian replay differs from production _signal")
+        per_symbol[coin]={"daily_bars":len(bars),"active_signal_days":active,"entry_transitions":entries,"exit_transitions":exits,
+            "last_side":("LONG" if sides[-1]>0 else "SHORT" if sides[-1]<0 else None),"last_vote_score":scores[-1],
+            "last_atr_pct":str(final[1]) if final[1] is not None else None}
+        total_active+=active;total_entries+=entries;total_exits+=exits
+    return {"strategy":"DONCHIAN / ensemble_trend_following","universe":per_symbol,
+        "totals":{"active_signal_days":total_active,"entry_transitions":total_entries,"exit_transitions":total_exits},
+        "validation":"production _signal() reused for every historical daily prefix"}
+
+def audit_b_balanced(root):
+    bars=read_hourly(root/"toobit_1h_BTC.csv")
+    funding,funding_meta=read_funding(root/"toobit_funding_BTC.csv")
+    runner=BBalancedRunner()
+    runner.warmup(bars[:249])
+    event_counts=Counter();rsi_samples=[];last_rsi=None
+    for bar in bars[249:]:
+        ts=int(bar.timestamp.timestamp()*1000)
+        events=runner.tick(bar,funding.get(ts,0.0))
+        for event in events:
+            key=event.split(" ",1)[0]
+            event_counts[key]+=1
+        if runner.state.last_4h_bar_ts==bar.timestamp and runner.state.last_rsi_value is not None:
+            last_rsi=runner.state.last_rsi_value;rsi_samples.append(last_rsi)
+    return {"strategy":"B_BALANCED / b_balanced_3x","symbol":"BTC-SWAP-USDT","hourly_bars":len(bars),
+        "warmup_bars":249,"processed_bars":len(bars)-249,"last_rsi":last_rsi,
+        "rsi_observations":len(rsi_samples),"regime_active":runner.state.regime_active,
+        "open_position_at_end":runner.state.position_state in {"open","pending_exit"},
+        "position_state_at_end":runner.state.position_state,"event_counts":dict(event_counts),
+        "completed_trades":len(runner.trades),"trade_exit_reasons":dict(Counter(t.exit_reason for t in runner.trades)),
+        "funding":funding_meta,"funding_warning":"Toobit endpoint may expose only its latest 1,000 settlements; funding-adjusted PnL is not certified unless coverage spans the entire test interval",
+        "validation":"production BBalancedRunner.warmup()/tick() reused directly; source entry, regime, stop and cooldown state machine replayed"}
+
+def main():
+    ap=argparse.ArgumentParser();ap.add_argument("--data",default="research-data");ap.add_argument("--out",default="research-data")
+    args=ap.parse_args();root=Path(args.data)
+    results={"source":"Toobit public historical candles","scope":"signal and entry-condition replay for current live strategy modules",
+        "safety":"read-only; no account or order APIs imported or called",
+        "strategies":{"ST_BB":audit_st_bb(root),"DONCHIAN":audit_donchian(root),"B_BALANCED":audit_b_balanced(root)},
+        "limitations":["This run validates signal calculations and entry/exit state transitions, not exchange fills or portfolio PnL.",
+        "Historical mark-price candles and historical order-book snapshots are not collected; stop execution and IOC slippage cannot be fill-accurately simulated.",
+        "ST_BB and DONCHIAN portfolio sizing/rebalancing are not simulated as account-level fills.",
+        "B_BALANCED funding records may cover only the latest public page; do not treat net PnL as complete without full funding coverage."]}
+    dest=Path(args.out);dest.mkdir(parents=True,exist_ok=True)
+    (dest/"three_strategy_backtest.json").write_text(json.dumps(results,indent=2,default=str),encoding="utf-8")
+    print(json.dumps(results,indent=2,default=str))
+if __name__=="__main__":main()
