@@ -56,7 +56,7 @@ def purged_walk_forward_splits(frame, train_months=6, test_months=3,
 def profit_factor(values):
     v=np.asarray(values,dtype=float)
     gains=v[v>0].sum(); losses=-v[v<0].sum()
-    return float(gains/losses) if losses>0 else (float("inf") if gains>0 else 0.0)
+    return float(gains/losses) if losses>0 else (None if gains>0 else 0.0)
 
 def run_walk_forward(csv_path, output_dir, train_months=6, test_months=3,
                      embargo_hours=24, probability_threshold=0.50,
@@ -80,16 +80,26 @@ def run_walk_forward(csv_path, output_dir, train_months=6, test_months=3,
     cat_idx=[FEATURES.index(c) for c in CAT_FEATURES]
     for fold_no,(tr,te,ts,te_end) in enumerate(folds,1):
         train=ordered.iloc[tr];test=ordered.iloc[te]
-        Xtr=train[FEATURES].copy();Xte=test[FEATURES].copy()
-        # Fold-local missing-value policy: numeric medians are fit on training only.
-        medians=Xtr[NUM_FEATURES].replace([np.inf,-np.inf],np.nan).median().fillna(0.0)
-        Xtr.loc[:,NUM_FEATURES]=Xtr[NUM_FEATURES].replace([np.inf,-np.inf],np.nan).fillna(medians)
-        Xte.loc[:,NUM_FEATURES]=Xte[NUM_FEATURES].replace([np.inf,-np.inf],np.nan).fillna(medians)
-        for col in CAT_FEATURES:
-            Xtr[col]=Xtr[col].fillna("Unknown").astype(str)
-            Xte[col]=Xte[col].fillna("Unknown").astype(str)
-        ytr=train.label.astype(int);yte=test.label.astype(int)
-        if ytr.nunique()<2:
+        # Inner chronological validation split. Outer OOS test is never used
+        # for early stopping or model selection.
+        train_times=train.activation_time.sort_values().reset_index(drop=True)
+        val_start=train_times.iloc[int(len(train_times)*0.8)]
+        inner_cutoff=val_start-pd.Timedelta(hours=embargo_hours)
+        fit=train[(train.activation_time<inner_cutoff)&(train.close_time<inner_cutoff)]
+        valid=train[train.activation_time>=val_start]
+        if len(fit)<min_train_rows or valid.empty:
+            fold_reports.append({"fold":fold_no,"start":str(ts),"end":str(te_end),
+                                 "train_n":len(train),"test_n":len(test),"status":"skipped_no_inner_validation"})
+            continue
+        Xfit=fit[FEATURES].copy();Xval=valid[FEATURES].copy();Xte=test[FEATURES].copy()
+        # Fold-local imputation parameters are fitted on fit rows only.
+        medians=Xfit[NUM_FEATURES].replace([np.inf,-np.inf],np.nan).median().fillna(0.0)
+        for x in (Xfit,Xval,Xte):
+            x.loc[:,NUM_FEATURES]=x[NUM_FEATURES].replace([np.inf,-np.inf],np.nan).fillna(medians)
+            for col in CAT_FEATURES:x[col]=x[col].fillna("Unknown").astype(str)
+        yfit=fit.label.astype(int);yval=valid.label.astype(int);yte=test.label.astype(int)
+        if yfit.nunique()<2 or yval.nunique()<2:
+        if yfit.nunique()<2 or yval.nunique()<2:
             fold_reports.append({"fold":fold_no,"start":str(ts),"end":str(te_end),
                                  "train_n":len(train),"test_n":len(test),"status":"skipped_single_class_train"})
             continue
@@ -97,7 +107,7 @@ def run_walk_forward(csv_path, output_dir, train_months=6, test_months=3,
             loss_function="Logloss",eval_metric="AUC",l2_leaf_reg=5,
             random_seed=42,verbose=False,allow_writing_files=False,
             cat_features=cat_idx,early_stopping_rounds=100)
-        model.fit(Xtr,ytr,eval_set=(Xte,yte),use_best_model=True,verbose=False)
+        model.fit(Xfit,yfit,eval_set=(Xval,yval),use_best_model=True,verbose=False)
         prob=model.predict_proba(Xte)[:,1]
         rmap={"win":1.618/1.5-0.04,"be_stop":-0.04,"full_stop":-1.04}
         realized=test.outcome.map(rmap).astype(float).to_numpy()
@@ -110,7 +120,7 @@ def run_walk_forward(csv_path, output_dir, train_months=6, test_months=3,
         fold_reports.append({
             "fold":fold_no,"start":str(ts),"end":str(te_end),
             "train_n":len(train),"test_n":len(test),"selected_n":int(take.sum()),
-            "auc":float(model.get_best_score().get("validation",{}).get("AUC",float("nan"))),
+            "validation_auc":model.get_best_score().get("validation",{}).get("AUC"),
             "selected_win_rate":float(test.loc[take,"label"].mean()) if take.any() else None,
             "selected_profit_factor":profit_factor(selected),
             "selected_net_r":float(selected.sum()),
