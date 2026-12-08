@@ -54,7 +54,7 @@ def fetch_klines(symbol: str, interval: str, start_ms: int, end_ms: int) -> list
         if next_end >= page_end: raise RuntimeError(f"Pagination stalled for {symbol} {interval}")
         page_end = next_end
         time.sleep(0.12)
-    return [rows[k] for k in sorted(rows) if start_ms <= k <= end_ms and k + step <= end_ms + step]
+    return [rows[k] for k in sorted(rows) if start_ms <= k <= end_ms and k + step <= end_ms]
 
 def write_klines(path: Path, rows: list[list]) -> dict:
     headers = ["open_time_ms","open","high","low","close","volume","close_time_ms","quote_volume","trade_count","taker_buy_base_volume","taker_buy_quote_volume"]
