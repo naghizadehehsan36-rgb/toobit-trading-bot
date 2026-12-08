@@ -125,8 +125,8 @@ def build_feature_row(trade, hourly, btc_4h, tick_size=None):
     er=max(float(e.high-e.low),1e-10);body=abs(float(e.close-e.open))
     tick=tick_size or max(float(h1.close.iloc[-1])*1e-5,1e-6);tick4=max(float(h4.close.iloc[-1])*1e-5,1e-6)
     c=_confluence(h1,act,direction,tick)
-    a1=_nearest(h1,eng,1,entry,long,tick);a4=_nearest(h4,eng,4,entry,long,tick4)
-    o1=_nearest(h1,eng,1,origin,long,tick);o4=_nearest(h4,eng,4,origin,long,tick4)
+    a1=_nearest(h1,eng+pd.Timedelta(hours=1),1,entry,long,tick);a4=_nearest(h4,eng+pd.Timedelta(hours=1),4,entry,long,tick4)
+    o1=_nearest(h1,eng+pd.Timedelta(hours=1),1,origin,long,tick);o4=_nearest(h4,eng+pd.Timedelta(hours=1),4,origin,long,tick4)
     f={
     "direction":direction,"session":session_of(act.hour),"htf_trend":htf,"btc_trend":bt,"day":act.day_name()[:3],
     "bars_to_activation":int(trade.get("bars_to_activation",ai-i)),
