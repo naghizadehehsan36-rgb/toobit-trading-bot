@@ -142,27 +142,53 @@ def audit_donchian(root):
 def audit_b_balanced(root):
     bars=read_hourly(root/"toobit_1h_BTC.csv")
     funding,funding_meta=read_funding(root/"toobit_funding_BTC.csv")
-    runner=BBalancedRunner()
-    runner.warmup(bars[:249])
-    event_counts=Counter();rsi_samples=[];last_rsi=None;funding_matches=0
-    for bar in bars[249:]:
-        ts=int(bar.timestamp.timestamp()*1000)
-        rate=funding.get(ts,0.0)
-        if ts in funding:funding_matches+=1
-        events=runner.tick(bar,rate)
-        for event in events:event_counts[event.split(" ",1)[0]]+=1
-        if runner.state.last_4h_bar_ts==bar.timestamp and runner.state.last_rsi_value is not None:
-            last_rsi=runner.state.last_rsi_value;rsi_samples.append(last_rsi)
+
+    def replay(start_index):
+        runner=BBalancedRunner()
+        warmup=bars[start_index:start_index+249]
+        runner.warmup(warmup)
+        event_counts=Counter();rsi_samples=[];last_rsi=None;funding_matches=0
+        for bar in bars[start_index+249:]:
+            ts=int(bar.timestamp.timestamp()*1000)
+            rate=funding.get(ts,0.0)
+            if ts in funding:funding_matches+=1
+            events=runner.tick(bar,rate)
+            for event in events:event_counts[event.split(" ",1)[0]]+=1
+            if runner.state.last_4h_bar_ts==bar.timestamp and runner.state.last_rsi_value is not None:
+                last_rsi=runner.state.last_rsi_value;rsi_samples.append(last_rsi)
+        return {"runner":runner,"warmup_start":warmup[0].timestamp.isoformat(),
+            "warmup_start_hour_utc":warmup[0].timestamp.hour,
+            "processed_bars":len(bars)-start_index-249,"last_rsi":last_rsi,
+            "rsi_observations":len(rsi_samples),"event_counts":dict(event_counts),
+            "funding_matches":funding_matches}
+
+    primary=replay(0)
+    aligned_index=next((i for i,b in enumerate(bars) if b.timestamp.hour%4==0 and b.timestamp.minute==0),None)
+    aligned=replay(aligned_index) if aligned_index is not None and len(bars)-aligned_index>=250 else None
+    runner=primary["runner"]
+    sensitivity=None
+    if aligned is not None:
+        sensitivity={"aligned_warmup_start_utc":aligned["warmup_start"],
+            "unaligned_warmup_start_utc":primary["warmup_start"],
+            "aligned_trade_count":len(aligned["runner"].trades),
+            "unaligned_trade_count":len(runner.trades),
+            "trade_count_differs":len(aligned["runner"].trades)!=len(runner.trades),
+            "aligned_event_counts":aligned["event_counts"],
+            "unaligned_event_counts":primary["event_counts"],
+            "last_rsi_differs":aligned["last_rsi"]!=primary["last_rsi"]}
     return {"strategy":"B_BALANCED / b_balanced_3x","symbol":"BTC-SWAP-USDT","hourly_bars":len(bars),
         "data_start_utc":bars[0].timestamp.isoformat(),"data_end_utc":bars[-1].timestamp.isoformat(),
-        "warmup_bars":249,"processed_bars":len(bars)-249,"last_rsi":last_rsi,
-        "rsi_observations":len(rsi_samples),"regime_active":runner.state.regime_active,
+        "warmup_bars":249,"warmup_start_utc":primary["warmup_start"],
+        "rsi_sampling_phase_aligned_to_utc_4h":primary["warmup_start_hour_utc"]%4==0,
+        "processed_bars":primary["processed_bars"],"last_rsi":primary["last_rsi"],
+        "rsi_observations":primary["rsi_observations"],"regime_active":runner.state.regime_active,
         "open_position_at_end":runner.state.position_state in {"open","pending_exit"},
-        "position_state_at_end":runner.state.position_state,"event_counts":dict(event_counts),
+        "position_state_at_end":runner.state.position_state,"event_counts":primary["event_counts"],
         "completed_trades":len(runner.trades),"trade_exit_reasons":dict(Counter(t.exit_reason for t in runner.trades)),
-        "funding":{**funding_meta,"settlements_matched_to_hourly_bars":funding_matches},
-        "funding_warning":"Only Toobit settlement records returned by the public endpoint are applied; coverage must overlap the full replay interval before funding-adjusted PnL can be certified.",
-        "validation":"production BBalancedRunner.warmup()/tick() reused directly; source regime, entry, re-entry, cooldown and exit state machine replayed"}
+        "funding":{**funding_meta,"settlements_matched_to_processed_hourly_bars":primary["funding_matches"]},
+        "warmup_phase_sensitivity":sensitivity,
+        "validation":"production BBalancedRunner.warmup()/tick() reused directly; replay also compares arbitrary initial warmup phase against first UTC 4h-aligned warmup to expose sampling-phase dependence",
+        "warning":"The live RSI implementation samples rsi_buffer[::4]. If the initial warmup's first bar is not UTC 4h-aligned, sampled closes are phase-shifted; this report compares both phases but does not modify live code."}
 
 def main():
     ap=argparse.ArgumentParser()
