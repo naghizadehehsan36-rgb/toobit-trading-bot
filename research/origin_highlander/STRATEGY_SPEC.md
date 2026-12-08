@@ -87,6 +87,41 @@ intentional deviation.
 The feature tests include schema cardinality, complete H4 grouping, closed-bar
 eligibility, finite numeric values, and invariance to mutations of future bars.
 
+
+## Audited upstream 54-feature schema and CatBoost training
+The provisional feature schema has been replaced by the exact ordered feature
+names from upstream test_new_symbols.py: five categorical columns
+(direction/session/htf_trend/btc_trend/day) and 49 numeric columns. Formula
+families and per-column definitions are documented in
+UPSTREAM_54_FEATURE_AUDIT.md. The feature builder reconstructs the original
+ATR, volatility, candle-quality, session, SMA-trend, support/resistance,
+confluence, and H1/H4 entry/origin-level measurements.
+
+Temporal safeguards intentionally correct source timing hazards:
+- H1 measurements use only bars closed by the feature event time.
+- H4 candles are aggregated from four contiguous H1 bars and become usable
+  only after the fourth H1 bar closes.
+- BTC H4 trend is likewise queried only from closed bars.
+- Highlander levels are reconstructed from a prefix ending at the event time.
+- Tick-size proxies are derived from prices available at the corresponding
+  feature event, not from the end of the full historical dataset.
+
+The level-state machine remains the independent implementation in this
+repository, not bit-for-bit parity with upstream highlander.py. Thus exact
+feature-name and formula-family mapping is implemented, but exact values for
+level-dependent features still require fixture-by-fixture parity validation.
+
+train_catboost_walkforward.py implements rolling six-month training and
+three-month OOS windows, 24-hour default embargo, label-interval purging,
+an inner chronological validation slice for early stopping, fold-local numeric
+imputation, and categorical handling. The outer OOS fold is never used for
+early stopping. CatBoost is an optional dependency and is imported only when
+the training command is run.
+
+Training has not yet been executed: no validated Toobit-labelled dataset has
+been collected. The default 0.50 threshold and 0.04R reference cost are not
+Toobit-calibrated. No Profit Factor or performance claim is made.
+
 ## Isolation
 This package has no Toobit private API, account access, credentials, order
 placement, leverage selection, or live bot imports. It is research-only.
