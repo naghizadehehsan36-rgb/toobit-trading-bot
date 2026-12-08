@@ -39,8 +39,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install data collector dependency
-        run: python -m pip install --upgrade pip requests
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip requests pandas numpy catboost scikit-learn
 
       - name: Download Toobit historical candles
         env:
@@ -53,5 +53,17 @@ jobs:
         with:
           name: origin-highlander-toobit-data-${{ github.run_id }}
           path: research_data/toobit/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Build Origin First Touch dataset, train CatBoost and run OOS backtest
+        run: python research/origin_highlander/run_oft_research.py
+
+      - name: Upload OFT dataset, models, predictions and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: origin-first-touch-research-${{ github.run_id }}
+          path: research_output/origin_first_touch/
           if-no-files-found: warn
           retention-days: 30
