@@ -137,15 +137,17 @@ class IsolatedLiveRunnerTests(unittest.TestCase):
         import toobit.strategies as strategies_package
         import toobit.strategies.registry as registry_module
 
-        with patch.object(live_runner, "ToobitFuturesClient", return_value=client), \\
-             patch.object(live_runner, "_notify", return_value={"status": "sent"}), \\
-             patch.object(strategies_package, "load_builtin_strategies"), \\
-             patch.object(
-                 registry_module, "list_strategies", return_value=("b_balanced_3x",)
-             ), \\
-             patch.object(
-                 registry_module, "get_strategy_executor", return_value=executor
-             ):
+        with (
+            patch.object(live_runner, "ToobitFuturesClient", return_value=client),
+            patch.object(live_runner, "_notify", return_value={"status": "sent"}),
+            patch.object(strategies_package, "load_builtin_strategies"),
+            patch.object(
+                registry_module, "list_strategies", return_value=("b_balanced_3x",)
+            ),
+            patch.object(
+                registry_module, "get_strategy_executor", return_value=executor
+            ),
+        ):
             self.assertEqual(live_runner.main(), 0)
 
         report = json.loads(
