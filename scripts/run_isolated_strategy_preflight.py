@@ -84,7 +84,7 @@ def main()->int:
   minimum_upsize_applied=minimum_upsize_required and minimum_margin_and_costs<=available
   if minimum_upsize_applied: qty=min_valid
   actual=qty*mark*multiplier
-  tiers=client.get_leverage_tiers(B_SYMBOL,mark); tier_max=select_max_leverage(B_SYMBOL,target,tiers)
+  tiers=client.get_leverage_tiers(B_SYMBOL,mark); tier_max=select_max_leverage(B_SYMBOL,actual,tiers)
   symbol_clear=not any(p.get("symbol")==B_SYMBOL for p in positions) and not any(o.get("symbol")==B_SYMBOL for o in regular+stops+tpsl)
   leverage_checks.append({"symbol":B_SYMBOL,"current_leverage":int(lev.get("leverage",0)),"margin_type_preserved":lev.get("marginType"),"required_leverage":3,"risk_tier_max_leverage":tier_max,"risk_tier_supports_strategy":tier_max>=3,"can_configure_before_entry":symbol_clear,"note":"Live executor sets and reads back 3x after risk-tier validation; existing margin mode is preserved"})
   quantity_checks.append({"symbol":B_SYMBOL,"available_balance_usdt":str(available),"target_notional_usdt":str(target),"sizing_rule":"2x available USDT; exchange leverage 3x","mark_price":str(mark),"contract_multiplier":str(multiplier),"minimum_quantity":str(min_valid),"quantity_step":str(step),"rounded_quantity":str(qty),"actual_notional_usdt":str(actual),"minimum_order_notional_usdt":str(minimum_notional),"minimum_upsize_required":minimum_upsize_required,"minimum_upsize_applied":minimum_upsize_applied,"required_margin_and_entry_costs_usdt":str(minimum_margin_and_costs),"minimum_valid":qty>=min_valid,"would_skip_not_upsize":qty<min_valid})
