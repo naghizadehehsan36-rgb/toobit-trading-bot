@@ -80,9 +80,10 @@ def collect(symbol: str, interval: str, start_ms: int, end_ms: int) -> dict[str,
     # Explicit bounded windows avoid silently truncating 1h history at Toobit's
     # 1,000-candle endpoint limit.
     while cursor <= end_ms:
-        chunk_end = min(cursor + (LIMIT - 1) * step, end_ms)
+        chunk_end = min(cursor + LIMIT * step, end_ms)
         rows = fetch_page(symbol, interval, cursor, chunk_end)
         pages += 1
+        accepted = []
         for row in rows:
             try:
                 ts = int(float(row[0]))
@@ -90,7 +91,14 @@ def collect(symbol: str, interval: str, start_ms: int, end_ms: int) -> dict[str,
                 continue
             if cursor <= ts <= chunk_end:
                 all_rows[ts] = row
-        cursor = chunk_end + step
+                accepted.append(ts)
+        if accepted:
+            next_cursor = max(accepted) + step
+            if next_cursor <= cursor:
+                raise RuntimeError(f"Pagination stalled for {symbol} {interval} at {cursor}")
+            cursor = next_cursor
+        else:
+            cursor = chunk_end + step
         time.sleep(0.12)
 
     ordered = [all_rows[k] for k in sorted(all_rows)]
