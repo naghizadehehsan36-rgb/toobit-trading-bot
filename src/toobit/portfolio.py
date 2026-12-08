@@ -179,16 +179,26 @@ def _ensure_isolated_1x(client: Any, symbol: str) -> dict[str, Any]:
     return account
 
 
-def _quantity_for_notional(client: Any, symbol: str, notional: Decimal, price: Decimal) -> Decimal:
+def _quantity_for_notional(
+    client: Any, symbol: str, notional: Decimal, price: Decimal,
+    *, max_notional: Decimal | None = None,
+) -> Decimal:
+    """Round down normally; upsize to exchange minimum only inside explicit capacity."""
     contract = client.get_contract(symbol)
     minimum, step = contract_quantity_rules(contract)
     multiplier = _d(contract["contractMultiplier"], "contract multiplier")
+    minimum_valid = (minimum / step).to_integral_value(rounding="ROUND_CEILING") * step
+    minimum_notional = minimum_valid * price * multiplier
+    allowed_notional = notional if max_notional is None else max_notional
     raw = notional / (price * multiplier)
     quantity = (raw / step).to_integral_value(rounding=ROUND_DOWN) * step
-    if quantity < minimum:
-        raise ValueError(
-            f"target notional {notional} is below {symbol} exchange minimum quantity/notional"
-        )
+    if quantity < minimum_valid:
+        if minimum_notional > allowed_notional:
+            raise ValueError(
+                f"{symbol} minimum order needs {minimum_notional} USDT, "
+                f"but only {allowed_notional} USDT fits remaining gross/margin capacity"
+            )
+        quantity = minimum_valid
     return quantity
 
 
@@ -288,7 +298,7 @@ def _recover_pending_strategy_orders(client: Any, state: dict[str, Any]) -> list
 
 def _submit_strategy_order(
     client: Any, state: dict[str, Any], symbol: str, notional: Decimal,
-    *, is_add: bool = False,
+    *, is_add: bool = False, max_notional: Decimal | None = None,
 ) -> dict[str, Any]:
     if notional <= 0:
         raise ValueError("strategy order notional must be positive")
@@ -303,7 +313,7 @@ def _submit_strategy_order(
         if leverage > D("1.02"):
             raise RuntimeError(f"{symbol} existing strategy position is not 1x; it must be closed before adding")
     mark = _d(client.get_mark_price(symbol), "mark price")
-    quantity = _quantity_for_notional(client, symbol, notional, mark)
+    quantity = _quantity_for_notional(client, symbol, notional, mark, max_notional=max_notional)
     client_id = "stbb-" + uuid.uuid4().hex[:24]
     state.setdefault("pending_orders", {})[client_id] = {
         "client_order_id": client_id, "symbol": symbol, "side": "LONG",
@@ -650,7 +660,10 @@ def _run_supertrend_bollinger_cycle(
             })
             continue
         try:
-            opened = _submit_strategy_order(api, state, symbol, notional)
+            opened = _submit_strategy_order(
+                api, state, symbol, notional,
+                max_notional=min(max(D("0"), equity * MAX_GROSS_LEVERAGE - gross), available * D("0.95")),
+            )
             if opened["executed_quantity"] > 0:
                 result["opened_positions"].append(opened)
                 result["entry_orders_sent"] += 1
