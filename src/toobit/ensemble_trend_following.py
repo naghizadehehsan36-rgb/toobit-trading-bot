@@ -159,14 +159,17 @@ def _recover_pending_orders(client: Any, state: dict, path: str) -> list[dict[st
             "side":pending["side"],"status":order.get("status"),"executed_quantity":executed})
     return recovered
 
-def _open(client: Any, state: dict, symbol: str, side: str, notional: Decimal, path: str | None = None) -> dict[str,Any]:
+def _open(
+    client: Any, state: dict, symbol: str, side: str, notional: Decimal,
+    path: str | None = None, *, max_notional: Decimal | None = None,
+) -> dict[str,Any]:
     path = path or os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT)
     positions=_open_positions(client)
     same=[x for x in positions if x["symbol"]==symbol]
     if same: raise RuntimeError(f"position already exists for {symbol}; ownership conflict")
     if notional<=0: raise ValueError("non-positive notional")
     mark=_dec(client.get_mark_price(symbol),"mark price")
-    qty=_quantity_for_notional(client,symbol,notional,mark)
+    qty=_quantity_for_notional(client,symbol,notional,mark,max_notional=max_notional)
     client_id="donchian-"+uuid.uuid4().hex[:24]
     state.setdefault("pending_orders",{})[client_id]={"client_order_id":client_id,
         "symbol":symbol,"side":side,"quantity_contracts":str(qty),
@@ -293,7 +296,10 @@ def execute(client: ToobitFuturesClient | None = None, *, allow_entries: bool=Tr
                 "reason":"Strategy's ATR allocation or available account margin is exhausted"})
             continue
         try:
-            opened=_open(api,state,symbol,x["side"],notional,path)
+            opened=_open(
+                api,state,symbol,x["side"],notional,path,
+                max_notional=min(capacity,available),
+            )
             if opened["executed_quantity"]>0:
                 result["opened_positions"].append(opened)
                 result["entry_orders_sent"]+=1
