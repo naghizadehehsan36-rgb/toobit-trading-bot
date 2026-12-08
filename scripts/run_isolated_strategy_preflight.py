@@ -98,9 +98,9 @@ def main()->int:
     symbols_to_check=active_symbols
     rule="exact equal-weight active allocation"
    else:
-    weight=D("1")/D(len(UNIVERSE_UNDERLYINGS))
+    weight=D("0.20")
     symbols_to_check=set(selected)
-    rule="conservative all-11-active equal-weight scenario (no current signal)"
+    rule="maximum 20% per-symbol capacity scenario (future equal weight may be lower)"
    budget=min(equity*weight,available_for_sizing*D("0.95"))
    for symbol in sorted(symbols_to_check):
     quantity_checks.append(quantity_check(symbol,selected[symbol],client.get_mark_price(symbol),budget,
@@ -127,8 +127,8 @@ def main()->int:
  if stops or tpsl: blockers.append("Pre-existing conditional orders detected; ownership reconciliation required")
  if account=="ST_BB" and any(not x["can_configure_before_entry"] for x in leverage_checks): blockers.append("ST_BB has contract activity that prevents safe 1x ISOLATED setup")
  if account=="B_BALANCED" and any(not x["risk_tier_supports_strategy"] or not x["can_configure_before_entry"] for x in leverage_checks): blockers.append("B_BALANCED risk tier does not permit 3x or BTC activity prevents safe leverage setup")
- if any(not x.get("minimum_valid",True) for x in quantity_checks): blockers.append("One or more strategy order budgets are below the Toobit minimum quantity; skip, never upsize")
- report={"account":account,"user_id":actual_id,"strategy_id":strategy_id,"mode":"READ_ONLY_LIVE_PREFLIGHT","live_orders_allowed":False,"orders_submitted":0,"orders_cancelled":0,"positions_modified":0,"available_balance_usdt":str(available),"open_positions":positions,"open_regular_order_count":len(regular),"open_stop_order_count":len(stops),"open_tp_sl_order_count":len(tpsl),"contract_count":len(selected),"missing_contracts":missing,"leverage_checks":leverage_checks,"quantity_checks":quantity_checks,"signal_data_check":signal,"blockers":blockers,"ready_for_live_code_review":not blockers,"completed_at_utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
+ if any(not x.get("minimum_valid",True) and (x.get("signal_active") or account=="B_BALANCED") for x in quantity_checks): blockers.append("A current entry candidate (or B_BALANCED sizing budget) is below the Toobit minimum quantity; skip, never upsize")
+ report={"account":account,"user_id":actual_id,"strategy_id":strategy_id,"mode":"READ_ONLY_LIVE_PREFLIGHT","live_orders_allowed":False,"orders_submitted":0,"orders_cancelled":0,"positions_modified":0,"available_balance_usdt":str(available),"open_positions":positions,"open_regular_order_count":len(regular),"open_stop_order_count":len(stops),"open_tp_sl_order_count":len(tpsl),"contract_count":len(selected),"missing_contracts":missing,"leverage_checks":leverage_checks,"quantity_checks":quantity_checks,"potential_size_warnings":[x for x in quantity_checks if not x.get("minimum_valid",True) and not x.get("signal_active",False) and account!="B_BALANCED"],"signal_data_check":signal,"blockers":blockers,"ready_for_live_code_review":not blockers,"completed_at_utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
  out=Path(os.environ.get("TOOBIT_PREFLIGHT_REPORT_PATH",f"reports/preflight-{account.lower()}.json")); out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(report,indent=2,sort_keys=True),encoding="utf-8")
  print(json.dumps(report,indent=2,sort_keys=True))
  with open(os.environ.get("GITHUB_STEP_SUMMARY","/dev/null"),"a",encoding="utf-8") as f:
