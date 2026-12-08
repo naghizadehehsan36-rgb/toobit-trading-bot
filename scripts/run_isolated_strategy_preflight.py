@@ -1,7 +1,7 @@
 """Read-only live-readiness preflight for one isolated Toobit strategy account."""
 from __future__ import annotations
 import json, os, sys, time
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_DOWN, ROUND_CEILING
 from pathlib import Path
 from typing import Any
 from toobit.client import ToobitFuturesClient
@@ -17,6 +17,19 @@ def dec(value:Any,label:str)->Decimal:
  return value
 def underlying(row:dict[str,Any])->str:
  return str(row.get("underlying") or str(row.get("symbol","")).split("-",1)[0]).upper()
+
+def quantity_check(symbol:str,contract:dict[str,Any],mark:Any,budget:Any,*,signal_active:bool,sizing_rule:str)->dict[str,Any]:
+ minimum,step=contract_quantity_rules(contract)
+ min_valid=(minimum/step).to_integral_value(rounding=ROUND_CEILING)*step
+ multiplier=dec(contract.get("contractMultiplier"),"contractMultiplier")
+ price=dec(mark,"mark price"); notional_budget=dec(budget,"order budget")
+ raw=notional_budget/(price*multiplier) if notional_budget>0 else D("0")
+ qty=(raw/step).to_integral_value(rounding=ROUND_DOWN)*step
+ return {"symbol":symbol,"signal_active":signal_active,"sizing_rule":sizing_rule,
+  "budget_usdt":str(notional_budget),"mark_price":str(price),"contract_multiplier":str(multiplier),
+  "minimum_quantity":str(min_valid),"quantity_step":str(step),"minimum_order_notional_usdt":str(min_valid*multiplier*price),
+  "rounded_quantity":str(qty),"actual_notional_usdt":str(qty*multiplier*price),
+  "minimum_valid":qty>=min_valid,"would_skip_not_upsize":qty<min_valid}
 def main()->int:
  account=os.environ.get("TOOBIT_ACCOUNT_LABEL","").strip()
  if account not in EXPECTED: raise SystemExit("Unknown TOOBIT_ACCOUNT_LABEL")
@@ -54,11 +67,12 @@ def main()->int:
   from toobit.leverage import select_max_leverage
   lev=client.get_account_leverage(B_SYMBOL); mark=client.get_mark_price(B_SYMBOL); contract=client.get_contract(B_SYMBOL)
   minimum,step=contract_quantity_rules(contract); multiplier=dec(contract.get("contractMultiplier"),"contractMultiplier")
+  min_valid=(minimum/step).to_integral_value(rounding=ROUND_CEILING)*step
   target=available*D("2"); qty=(target/(mark*multiplier)/step).to_integral_value(rounding=ROUND_DOWN)*step; actual=qty*mark*multiplier
   tiers=client.get_leverage_tiers(B_SYMBOL,mark); tier_max=select_max_leverage(B_SYMBOL,target,tiers)
   symbol_clear=not any(p.get("symbol")==B_SYMBOL for p in positions) and not any(o.get("symbol")==B_SYMBOL for o in regular+stops+tpsl)
   leverage_checks.append({"symbol":B_SYMBOL,"current_leverage":int(lev.get("leverage",0)),"margin_type_preserved":lev.get("marginType"),"required_leverage":3,"risk_tier_max_leverage":tier_max,"risk_tier_supports_strategy":tier_max>=3,"can_configure_before_entry":symbol_clear,"note":"Live executor sets and reads back 3x after risk-tier validation; existing margin mode is preserved"})
-  quantity_checks.append({"symbol":B_SYMBOL,"available_balance_usdt":str(available),"target_notional_usdt":str(target),"sizing_rule":"2x available USDT; exchange leverage 3x","mark_price":str(mark),"contract_multiplier":str(multiplier),"minimum_quantity":str(minimum),"quantity_step":str(step),"rounded_quantity":str(qty),"actual_notional_usdt":str(actual),"minimum_valid":qty>=minimum,"would_skip_not_upsize":qty<minimum})
+  quantity_checks.append({"symbol":B_SYMBOL,"available_balance_usdt":str(available),"target_notional_usdt":str(target),"sizing_rule":"2x available USDT; exchange leverage 3x","mark_price":str(mark),"contract_multiplier":str(multiplier),"minimum_quantity":str(min_valid),"quantity_step":str(step),"rounded_quantity":str(qty),"actual_notional_usdt":str(actual),"minimum_valid":qty>=min_valid,"would_skip_not_upsize":qty<min_valid,"minimum_order_notional_usdt":str(min_valid*multiplier*mark)})
  else:
   for symbol in sorted(selected):
    lev=client.get_account_leverage(symbol)
@@ -72,13 +86,48 @@ def main()->int:
  else:
   from toobit.b_balanced_3x import _closed_bars, SYMBOL
   server,bars=_closed_bars(client); signal={"symbol":SYMBOL,"interval":"1h","server_time_ms":server,"completed_bars_available":len(bars),"latest_closed_bar":bars[-1].timestamp.isoformat()}
+
+ # Check exchange minimums against the portfolio's sizing budget before a signal arrives.
+ if account in {"ST_BB","DONCHIAN"}:
+  from toobit.portfolio import _account_metrics
+  equity,available_for_sizing=_account_metrics(client,positions)
+  if account=="ST_BB":
+   active_symbols=set(signal.get("active_long_symbols",[]))
+   if active_symbols:
+    weight=min(D("0.20"),D("1")/D(len(active_symbols)))
+    symbols_to_check=active_symbols
+    rule="exact equal-weight active allocation"
+   else:
+    weight=D("1")/D(len(UNIVERSE_UNDERLYINGS))
+    symbols_to_check=set(selected)
+    rule="conservative all-11-active equal-weight scenario (no current signal)"
+   budget=min(equity*weight,available_for_sizing*D("0.95"))
+   for symbol in sorted(symbols_to_check):
+    quantity_checks.append(quantity_check(symbol,selected[symbol],client.get_mark_price(symbol),budget,
+     signal_active=symbol in active_symbols,sizing_rule=rule))
+  else:
+   from toobit.ensemble_trend_following import _target_weights
+   active_rows=scan["active"]
+   active_symbols={x["symbol"] for x in active_rows}
+   if active_rows:
+    weights=_target_weights(active_rows)
+    symbols_to_check=active_symbols
+    rule="exact current ATR allocation"
+   else:
+    weights={symbol:D("0.20") for symbol in selected}
+    symbols_to_check=set(selected)
+    rule="maximum 20% per-symbol capacity scenario (future ATR weight may be lower)"
+   for symbol in sorted(symbols_to_check):
+    budget=min(equity*weights.get(symbol,D("0")),available_for_sizing)
+    quantity_checks.append(quantity_check(symbol,selected[symbol],client.get_mark_price(symbol),budget,
+     signal_active=symbol in active_symbols,sizing_rule=rule))
  blockers=[]
  if positions: blockers.append("Pre-existing positions detected; ownership/state reconciliation required")
  if regular: blockers.append("Pre-existing regular orders detected; ownership reconciliation required")
  if stops or tpsl: blockers.append("Pre-existing conditional orders detected; ownership reconciliation required")
  if account=="ST_BB" and any(not x["can_configure_before_entry"] for x in leverage_checks): blockers.append("ST_BB has contract activity that prevents safe 1x ISOLATED setup")
  if account=="B_BALANCED" and any(not x["risk_tier_supports_strategy"] or not x["can_configure_before_entry"] for x in leverage_checks): blockers.append("B_BALANCED risk tier does not permit 3x or BTC activity prevents safe leverage setup")
- if any(not x.get("minimum_valid",True) for x in quantity_checks): blockers.append("B_BALANCED quantity below Toobit minimum; skip, never upsize")
+ if any(not x.get("minimum_valid",True) for x in quantity_checks): blockers.append("One or more strategy order budgets are below the Toobit minimum quantity; skip, never upsize")
  report={"account":account,"user_id":actual_id,"strategy_id":strategy_id,"mode":"READ_ONLY_LIVE_PREFLIGHT","live_orders_allowed":False,"orders_submitted":0,"orders_cancelled":0,"positions_modified":0,"available_balance_usdt":str(available),"open_positions":positions,"open_regular_order_count":len(regular),"open_stop_order_count":len(stops),"open_tp_sl_order_count":len(tpsl),"contract_count":len(selected),"missing_contracts":missing,"leverage_checks":leverage_checks,"quantity_checks":quantity_checks,"signal_data_check":signal,"blockers":blockers,"ready_for_live_code_review":not blockers,"completed_at_utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
  out=Path(os.environ.get("TOOBIT_PREFLIGHT_REPORT_PATH",f"reports/preflight-{account.lower()}.json")); out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(report,indent=2,sort_keys=True),encoding="utf-8")
  print(json.dumps(report,indent=2,sort_keys=True))
