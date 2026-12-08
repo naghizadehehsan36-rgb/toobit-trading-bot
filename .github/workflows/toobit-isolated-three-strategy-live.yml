@@ -1,0 +1,116 @@
+name: Toobit isolated three-account Live
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  isolated-live:
+    if: github.ref == 'refs/heads/main'
+    name: "${{ matrix.account }} / ${{ matrix.strategy }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: toobit-isolated-live-${{ matrix.account }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - account: ST_BB
+            strategy: supertrend_bollinger
+            api_key_secret: TOOBIT_ST_BB_API_KEY
+            secret_key_secret: TOOBIT_ST_BB_SECRET_KEY
+          - account: DONCHIAN
+            strategy: ensemble_trend_following
+            api_key_secret: TOOBIT_DONCHIAN_API_KEY
+            secret_key_secret: TOOBIT_DONCHIAN_SECRET_KEY
+          - account: B_BALANCED
+            strategy: b_balanced_3x
+            api_key_secret: TOOBIT_B_BALANCED_API_KEY
+            secret_key_secret: TOOBIT_B_BALANCED_SECRET_KEY
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore latest completed state for this account only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ".state/${{ matrix.account }}"
+          mapfile -t COMPLETED_RUN_IDS < <(gh run list \
+            --workflow toobit-isolated-three-strategy-live.yml \
+            --branch "$GITHUB_REF_NAME" --limit 100 \
+            --json databaseId,status \
+            --jq '.[] | select(.status == "completed") | .databaseId')
+          RESTORED=0
+          for RUN_ID in "${COMPLETED_RUN_IDS[@]}"; do
+            ARTIFACT_NAMES="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name')"
+            STATE_ARTIFACT="isolated-live-${{ matrix.account }}-$RUN_ID"
+            REPORT_ARTIFACT="isolated-live-report-${{ matrix.account }}-$RUN_ID"
+            if printf '%s\\n' "$ARTIFACT_NAMES" | grep -Fxq "$STATE_ARTIFACT"; then
+              echo "Restoring ${{ matrix.account }} state from run $RUN_ID"
+              gh run download "$RUN_ID" --name "$STATE_ARTIFACT" --dir ".state/${{ matrix.account }}"
+              RESTORED=1
+              break
+            fi
+            if printf '%s\\n' "$ARTIFACT_NAMES" | grep -Fxq "$REPORT_ARTIFACT"; then
+              echo "::error::Run $RUN_ID has an account report but no matching durable state artifact for ${{ matrix.account }}. Refusing to start with stale or empty state."
+              exit 1
+            fi
+          done
+          if [ "$RESTORED" -eq 0 ]; then
+            if [ "${#COMPLETED_RUN_IDS[@]}" -ge 100 ]; then
+              echo "::error::Could not find a trustworthy state artifact in the latest 100 completed runs. Manual state reconciliation is required."
+              exit 1
+            fi
+            echo "No prior account execution artifact found; initializing the first state generation."
+
+      - name: Validate source and execute exactly one isolated strategy
+        env:
+          PYTHONPATH: src
+          TOOBIT_ACCOUNT_LABEL: ${{ matrix.account }}
+          TOOBIT_STRATEGY_ID: ${{ matrix.strategy }}
+          TOOBIT_API_KEY: ${{ secrets[matrix.api_key_secret] }}
+          TOOBIT_API_SECRET: ${{ secrets[matrix.secret_key_secret] }}
+          TOOBIT_ACCOUNT_STATE_DIR: .state/${{ matrix.account }}
+          TOOBIT_LIVE_REPORT_PATH: reports/live-${{ matrix.account }}.json
+          TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          python -m compileall -q src scripts
+          python scripts/run_isolated_strategy_live.py
+
+      - name: Upload this account's durable Live state
+        if: always() && hashFiles('.state/${{ matrix.account }}/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-live-${{ matrix.account }}-${{ github.run_id }}
+          path: .state/${{ matrix.account }}/
+          retention-days: 90
+          if-no-files-found: error
+          include-hidden-files: true
+
+      - name: Upload this account's run report
+        if: always() && hashFiles('reports/live-${{ matrix.account }}.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-live-report-${{ matrix.account }}-${{ github.run_id }}
+          path: reports/live-${{ matrix.account }}.json
+          retention-days: 90
+          if-no-files-found: error
