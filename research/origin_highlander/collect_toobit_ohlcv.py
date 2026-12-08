@@ -96,10 +96,12 @@ def collect(symbol: str, interval: str, start_ms: int, end_ms: int) -> dict[str,
             # Re-request the last candle as an overlap. Toobit's startTime
             # boundary behaves exclusively in this endpoint; the overlap
             # prevents losing the first candle at a page boundary.
-            next_cursor = max(accepted)
-            if next_cursor <= cursor:
+            newest = max(accepted)
+            if newest + step >= end_ms:
+                break
+            if newest <= cursor:
                 raise RuntimeError(f"Pagination stalled for {symbol} {interval} at {cursor}")
-            cursor = next_cursor
+            cursor = newest
         else:
             cursor = chunk_end + step
         time.sleep(0.12)
