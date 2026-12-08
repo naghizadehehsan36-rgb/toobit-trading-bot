@@ -51,19 +51,33 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ".state/${{ matrix.account }}"
-          PREVIOUS_RUN_ID="$(gh run list \
+          mapfile -t COMPLETED_RUN_IDS < <(gh run list \
             --workflow toobit-isolated-three-strategy-live.yml \
-            --branch "$GITHUB_REF_NAME" --limit 50 \
+            --branch "$GITHUB_REF_NAME" --limit 100 \
             --json databaseId,status \
-            --jq '[.[] | select(.status == "completed")][0].databaseId // empty')"
-          if [ -n "$PREVIOUS_RUN_ID" ]; then
-            echo "Restoring account-specific state from completed run $PREVIOUS_RUN_ID"
-            gh run download "$PREVIOUS_RUN_ID" \
-              --name "isolated-live-${{ matrix.account }}-$PREVIOUS_RUN_ID" \
-              --dir ".state/${{ matrix.account }}"
-          else
-            echo "No previous Live run found; this is the first isolated state generation."
-          fi
+            --jq '.[] | select(.status == "completed") | .databaseId')
+          RESTORED=0
+          for RUN_ID in "${COMPLETED_RUN_IDS[@]}"; do
+            ARTIFACT_NAMES="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name')"
+            STATE_ARTIFACT="isolated-live-${{ matrix.account }}-$RUN_ID"
+            REPORT_ARTIFACT="isolated-live-report-${{ matrix.account }}-$RUN_ID"
+            if printf '%s\\n' "$ARTIFACT_NAMES" | grep -Fxq "$STATE_ARTIFACT"; then
+              echo "Restoring ${{ matrix.account }} state from run $RUN_ID"
+              gh run download "$RUN_ID" --name "$STATE_ARTIFACT" --dir ".state/${{ matrix.account }}"
+              RESTORED=1
+              break
+            fi
+            if printf '%s\\n' "$ARTIFACT_NAMES" | grep -Fxq "$REPORT_ARTIFACT"; then
+              echo "::error::Run $RUN_ID has an account report but no matching durable state artifact for ${{ matrix.account }}. Refusing to start with stale or empty state."
+              exit 1
+            fi
+          done
+          if [ "$RESTORED" -eq 0 ]; then
+            if [ "${#COMPLETED_RUN_IDS[@]}" -ge 100 ]; then
+              echo "::error::Could not find a trustworthy state artifact in the latest 100 completed runs. Manual state reconciliation is required."
+              exit 1
+            fi
+            echo "No prior account execution artifact found; initializing the first state generation."
 
       - name: Validate source and execute exactly one isolated strategy
         env:
