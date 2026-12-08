@@ -147,7 +147,9 @@ def main() -> int:
         executor = get_strategy_executor(strategy_id)
         result = executor(client, allow_entries=True, allow_exits=True)
         report["strategy_report"] = result
-        report["orders_submitted"] = int(result.get("entry_orders_sent", 0))
+        report["orders_submitted"] = int(
+            result.get("entry_orders_sent", len(result.get("opened_positions") or []))
+        )
         report["positions_opened"] = (
             result.get("opened_positions")
             or result.get("opened_position")
