@@ -1,6 +1,6 @@
 # Origin First Touch + Highlander + ML — isolated Toobit research
 
-**Status: isolated deterministic setup/entry/exit engine implemented and CI-tested. Full Highlander confluence parity, 54-feature ML pipeline, model training, Toobit data validation, and backtest are not complete.**
+**Status: isolated deterministic setup/entry/exit engine and sequential Highlander level state machine implemented. Full 54-feature ML parity, model training, Toobit data validation, and backtest are not complete.**
 
 ## Safety boundary
 
@@ -35,7 +35,8 @@ The helper in time_alignment.py implements this rule. test_time_alignment.py tes
 - [x] Create isolated research branch and scaffold.
 - [x] Add conservative closed-bar alignment helper and synthetic boundary tests.
 - [x] Implement independent deterministic engulf setup, delayed activation, 1m outcome resolver, configurable R-cost, and UTC data validation in strategy_engine.py.
-- [ ] Implement event-time-correct Highlander state machine and full confluence/54-feature parity.
+- [x] Implement sequential Highlander-style level lifecycle and event-time snapshots in highlander_levels.py.
+- [ ] Implement full confluence/54-feature parity with activation-time-safe 1H/4H/BTC features.
 - [x] Add regression tests for setup close-time availability and rejection of pre-close activation.
 - [ ] Add full strategy outcome/ambiguity regression matrix and Highlander state-transition tests.
 - [x] Add a manual, public-data-only Toobit OHLCV/mark-price collector and artifact workflow; collector execution and live API compatibility are still pending.\n- [ ] Execute collection in GitHub Actions; inspect symbol coverage, pagination, candle gaps and endpoint compatibility.\n- [ ] Collect historical funding rates after confirming their exact pagination and retention behavior.
