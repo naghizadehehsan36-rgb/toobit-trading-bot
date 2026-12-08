@@ -64,7 +64,7 @@ def _four_hour_bars(h1: pd.DataFrame, event_time: pd.Timestamp) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
     return pd.DataFrame([v for _, v in rows],
-                        index=pd.DatetimeIndex([t for t, _ in rows], tz="UTC"))
+                        index=pd.DatetimeIndex([t for t, _ in rows]))
 
 
 def _rsi(close: pd.Series, period: int = 14) -> float:
