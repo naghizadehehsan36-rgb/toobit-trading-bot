@@ -1,8 +1,7 @@
 # Independent Origin First Touch + Highlander strategy specification
 
-Status: deterministic signal/entry/exit engine implemented in `strategy_engine.py`.
-ML feature parity, Highlander confluence feature parity, CatBoost walk-forward
-training, and Toobit cost calibration are intentionally not marked complete.
+Status: deterministic signal/entry/exit engine implemented in `strategy_engine.py`; sequential Highlander-style level lifecycle and event-time snapshots implemented in `highlander_levels.py`.
+Full 54-feature confluence parity, CatBoost walk-forward training, and Toobit cost calibration remain incomplete.
 
 ## Source and attribution
 Behavioral reference: GraemeBuch/algorithmic-trading-bot (README.md,
@@ -42,6 +41,9 @@ before redistributing upstream source or model artifacts.
   available; otherwise the adverse outcome is selected.
 - A trade that does not hit stop/BE/TP within 200 hours is currently omitted
   (timeout policy requires explicit review before production backtest).
+
+## Highlander level lifecycle
+`highlander_levels.py` models level creation from a two-candle colour sequence, the required no-touch gap before first touch, the second no-touch gap before origin promotion, origin confirmation, break/broken/retest deletion events, and event availability at the triggering hourly candle close. `level_state_at` hides any event that was not yet available at the requested event time. The implementation is isolated and requires broader parity fixtures against independently reviewed reference cases before being considered fully validated.
 
 ## ML and confluence requirements not yet ported
 The upstream model schema has 54 features: 5 categorical features
