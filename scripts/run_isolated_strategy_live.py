@@ -130,7 +130,7 @@ def main() -> int:
     elif strategy_id == "ensemble_trend_following":
         os.environ["TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH"] = str(state_path)
         os.environ.pop("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH", None)
-        os.environ.pop("TOOBIT_AUTO_ENTRY_ENABLED", None)
+        os.environ["TOOBIT_AUTO_ENTRY_ENABLED"] = "true"
     else:
         os.environ["TOOBIT_B_BALANCED_EXECUTION_STATE_PATH"] = str(
             state_dir / "b_balanced_execution.json"
