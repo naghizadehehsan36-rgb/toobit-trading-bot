@@ -9,17 +9,17 @@ def frame(rows, start, freq):
 class StrategyEngineTests(unittest.TestCase):
     def test_engulf_setup_only_available_after_hour_close(self):
         rows = [
-            [10,11,8,9,100],
-            [9,10,8,9.5,100],
-            [9.5,12,9,11.5,100],
-        ] + [[11.5,12,11,11.5,100]]*14
+            *([[10,11,9,10.5,100]]*13),
+            [10.5,11,8,9,100],
+            [9,12,8.5,11.5,100],
+        ] + [[11.5,12,11,11.5,100]]*2
         h1 = frame(rows, "2025-01-01", "1h")
         setups = detect_engulf_setups(h1, "TEST-USDT")
         self.assertEqual(len(setups), 1)
         self.assertEqual(setups[0].available_time, h1.index[2] + pd.Timedelta(hours=1))
 
     def test_no_activation_before_setup_close(self):
-        hrows = [[10,11,8,9,100],[9,10,8,9.5,100],[9.5,12,9,11.5,100]] + [[11.5,12,11,11.5,100]]*14
+        hrows = [[10,11,9,10.5,100]]*13 + [[10.5,11,8,9,100],[9,12,8.5,11.5,100]] + [[11.5,12,11,11.5,100]]*2
         h1 = frame(hrows, "2025-01-01", "1h")
         setups = detect_engulf_setups(h1, "TEST")
         setup = setups[0]
