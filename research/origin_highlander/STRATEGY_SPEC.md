@@ -1,0 +1,68 @@
+# Independent Origin First Touch + Highlander strategy specification
+
+Status: deterministic signal/entry/exit engine implemented in `strategy_engine.py`.
+ML feature parity, Highlander confluence feature parity, CatBoost walk-forward
+training, and Toobit cost calibration are intentionally not marked complete.
+
+## Source and attribution
+Behavioral reference: GraemeBuch/algorithmic-trading-bot (README.md,
+highlander.py, test_new_symbols.py, sol_1min_backtest.py). This repository
+contains an independent implementation, not a copied upstream file. No
+upstream license file was found during the review; verify licensing/permission
+before redistributing upstream source or model artifacts.
+
+## Deterministic setup rules
+- Signal timeframe: 1 hour.
+- Bullish engulf: previous candle bearish, current candle bullish, current
+  close strictly above previous high.
+- Bearish engulf: previous candle bullish, current candle bearish, current
+  close strictly below previous low.
+- The signal is not actionable until the engulf candle closes.
+- Long: origin = previous low; entry = previous high.
+- Short: origin = previous high; entry = previous low.
+- Let Rng = previous high - previous low. Long/short stop is
+  origin -/+ 0.5*Rng; Fib 1.618 and 2.618 levels are origin +/- 1.618*Rng
+  and origin +/- 2.618*Rng.
+- Activation: first 1-minute touch of entry after setup availability and
+  within 50 hours. No activation means no trade.
+- Outcome: 1-minute monitoring, BE moves to entry after Fib 1.618, TP at Fib
+  2.618, initial stop at the setup stop; maximum holding period 200 hours.
+- Gross winner R = 1.618/1.5. Reference research used 0.04R total cost, but
+  that is not a Toobit estimate. Cost is configurable and must be calibrated
+  from Toobit fees, spread, slippage, and funding before performance testing.
+
+## Timestamp and execution safeguards
+- All indexes must be timezone-aware UTC and strictly increasing/unique.
+- OHLCV bars are indexed by open time. A 1H signal becomes available at
+  open_time + 1 hour.
+- Activation scanning starts at/after signal availability; touches inside the
+  still-forming engulf candle are not eligible.
+- Missing minute data is not silently replaced with hourly data.
+- Ambiguous same-minute stop/target cases use the next minute open where
+  available; otherwise the adverse outcome is selected.
+- A trade that does not hit stop/BE/TP within 200 hours is currently omitted
+  (timeout policy requires explicit review before production backtest).
+
+## ML and confluence requirements not yet ported
+The upstream model schema has 54 features: 5 categorical features
+(direction, session, HTF trend, BTC trend, day) and 49 numeric features
+covering activation/ATR, candle quality, Highlander support/resistance
+confluence, and nearest 1H/4H level relationships. The original ML threshold
+is P(win) >= 0.50; upstream rolling windows use at least 6 months training
+and 3-month OOS steps. These settings are reference defaults, not validated
+Toobit settings.
+
+Before a full strategy claim or PF report:
+1. Implement event-time-correct Highlander level snapshots and all 54 features.
+2. Implement purged/embargoed chronological CatBoost training with fold-local
+   preprocessing; labels must not overlap train/test periods.
+3. Validate 1H/4H/BTC feature availability against each activation timestamp.
+4. Decide and test the timeout treatment and portfolio concurrency rules.
+5. Calibrate Toobit maker/taker fees, spread/slippage and funding from actual
+   market/contract data.
+6. Run synthetic regression tests, then a short Toobit data integration test,
+   then full walk-forward OOS.
+
+## Isolation
+This package has no Toobit private API, account access, credentials, order
+placement, leverage selection, or live bot imports. It is research-only.
