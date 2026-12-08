@@ -7,7 +7,7 @@ from __future__ import annotations
 import argparse,csv,json,sys
 from datetime import datetime,timezone
 from pathlib import Path
-from collections import Counter
+from collections import Counter\nfrom decimal import Decimal
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"src"))
 from toobit.supertrend_bollinger import pair_12h_into_daily,indicator_series
@@ -51,101 +51,89 @@ def read_funding(path):
         except (ValueError,TypeError,KeyError):continue
     return out,{"coverage":"latest_page_only_or_exhausted","records":len(out)}
 
-def daily_for_coin(root,coin):
+def daily_segments_for_coin(root,coin):
     raw=read_12h(root/f"toobit_12h_{coin}.csv")
+    valid=[];rejected=[]
     for row in raw:
-        opened,op,hi,lo,cl=int(row[0]),float(row[1]),float(row[2]),float(row[3]),float(row[4])
-        if hi < max(op,cl,lo) or lo > min(op,cl,hi):
-            raise ValueError(f"{coin}: Toobit returned inconsistent OHLC at open_time_ms={opened}: open={op}, high={hi}, low={lo}, close={cl}; refusing to repair or skip source data")
-    last_open=max(int(r[0]) for r in raw)
-    server_time=last_open+TWELVE_HOURS_MS+1
-    try:
-        return pair_12h_into_daily(raw,server_time_ms=server_time)
-    except Exception as exc:
-        raise ValueError(f"{coin}: Toobit daily-bar validation failed: {type(exc).__name__}: {exc}") from exc
-
+        opened=int(row[0])
+        try:
+            op,hi,lo,cl=(Decimal(str(row[i])) for i in (1,2,3,4))
+            if not all(x.is_finite() and x>0 for x in (op,hi,lo,cl)):
+                raise ValueError("non-finite or non-positive OHLC")
+            if hi < max(op,cl,lo) or lo > min(op,cl,hi):
+                raise ValueError(f"inconsistent OHLC open={op}, high={hi}, low={lo}, close={cl}")
+            valid.append(row)
+        except Exception as exc:
+            rejected.append({"open_time_ms":opened,"reason":str(exc)})
+    # Never silently bridge a missing or invalid 12h candle. Each continuous
+    # source segment is paired and replayed independently with fresh warm-up.
+    raw_segments=[];current=[]
+    for row in valid:
+        if current and int(row[0])-int(current[-1][0])!=TWELVE_HOURS_MS:
+            raw_segments.append(current);current=[]
+        current.append(row)
+    if current:raw_segments.append(current)
+    daily_segments=[];skipped=[]
+    for index,segment in enumerate(raw_segments):
+        try:
+            last_open=max(int(r[0]) for r in segment)
+            bars=pair_12h_into_daily(segment,server_time_ms=last_open+TWELVE_HOURS_MS+1)
+            daily_segments.append(bars)
+        except Exception as exc:
+            skipped.append({"segment":index,"raw_12h_bars":len(segment),"reason":f"{type(exc).__name__}: {exc}"})
+    if not daily_segments:
+        raise ValueError(f"{coin}: no continuous valid daily segment; rejected_12h_candles={len(rejected)}, skipped_segments={skipped}")
+    return daily_segments,{"rejected_12h_candles":rejected,"skipped_segments":skipped,
+        "valid_daily_segments":[len(x) for x in daily_segments],"valid_daily_bars":sum(len(x) for x in daily_segments)}
 def audit_st_bb(root):
     per_symbol={};total_signal_days=0;total_entries=0;total_exits=0
     for coin in UNIVERSE:
-        bars=daily_for_coin(root,coin)
-        signals=[]
-        # Live run_scan fetches at most 1,000 12h candles (~500 paired daily bars).
-        for i in range(len(bars)):
-            if i<29:
-                signals.append(False);continue
-            window=bars[max(0,i-499):i+1]
-            signals.append(bool(indicator_series(window)["long_signal"][-1]))
-        entries=sum(1 for i,x in enumerate(signals) if x and (i==0 or not signals[i-1]))
-        exits=sum(1 for i,x in enumerate(signals) if not x and i>0 and signals[i-1])
-        count=sum(bool(x) for x in signals)
-        latest=indicator_series(bars[-500:])
-        per_symbol[coin]={"daily_bars":len(bars),"signal_days":count,"entry_transitions":entries,"exit_transitions":exits,
-            "last_signal":bool(signals[-1]),"last_supertrend_direction":latest["supertrend_direction"][-1],
-            "last_bollinger_middle":latest["bollinger_middle"][-1],"last_true_range_ratio":latest["volatility_ratio"][-1]}
-        total_signal_days+=count;total_entries+=entries;total_exits+=exits
+        segments,quality=daily_segments_for_coin(root,coin)
+        signal_days=entries=exits=0;last_values={}
+        for bars in segments:
+            signals=[]
+            for i in range(len(bars)):
+                if i<29:
+                    signals.append(False);continue
+                window=bars[max(0,i-499):i+1]
+                signals.append(bool(indicator_series(window)["long_signal"][-1]))
+            entries+=sum(1 for i,x in enumerate(signals) if x and (i==0 or not signals[i-1]))
+            exits+=sum(1 for i,x in enumerate(signals) if not x and i>0 and signals[i-1])
+            signal_days+=sum(bool(x) for x in signals)
+            last_values={"last_signal":bool(signals[-1]),"last_supertrend_direction":indicator_series(bars[-500:])["supertrend_direction"][-1],
+                "last_bollinger_middle":indicator_series(bars[-500:])["bollinger_middle"][-1],
+                "last_true_range_ratio":indicator_series(bars[-500:])["volatility_ratio"][-1]}
+        per_symbol[coin]={"daily_bars":quality["valid_daily_bars"],"valid_segments":quality["valid_daily_segments"],
+            "signal_days":signal_days,"entry_transitions":entries,"exit_transitions":exits,**last_values,"data_quality":quality}
+        total_signal_days+=signal_days;total_entries+=entries;total_exits+=exits
     return {"strategy":"ST_BB / supertrend_bollinger","universe":per_symbol,
         "totals":{"signal_days":total_signal_days,"entry_transitions":total_entries,"exit_transitions":total_exits},
-        "validation":"production indicator_series() reused on a rolling 500-daily-bar window, matching the live 1,000 x 12h kline cap"}
-
+        "validation":"production indicator_series() reused on rolling 500-daily-bar windows; invalid source candles are reported and split the replay into separate warm-up segments"}
 def audit_donchian(root):
     per_symbol={};total_active=0;total_entries=0;total_exits=0
     for coin in UNIVERSE:
-        bars=daily_for_coin(root,coin)
-        sides=[];scores=[]
-        for i in range(len(bars)):
-            if i<100:
-                sides.append(0);scores.append(0);continue
-            # Live Donchian scan also receives no more than 1,000 12h bars (~500 daily bars).
-            window=bars[max(0,i-499):i+1]
-            side,atr,score=donchian_signal(window)
-            sides.append(side);scores.append(score)
-        active=sum(1 for x in sides if x)
-        entries=sum(1 for i,x in enumerate(sides) if x and (i==0 or not sides[i-1]))
-        exits=sum(1 for i,x in enumerate(sides) if not x and i>0 and sides[i-1])
-        final=donchian_signal(bars[-500:])
-        if (sides[-1],scores[-1])!=(final[0],final[2]):raise AssertionError(f"{coin}: Donchian replay differs from production _signal")
-        per_symbol[coin]={"daily_bars":len(bars),"active_signal_days":active,"entry_transitions":entries,"exit_transitions":exits,
-            "last_side":("LONG" if sides[-1]>0 else "SHORT" if sides[-1]<0 else None),"last_vote_score":scores[-1],
-            "last_atr_pct":str(final[1]) if final[1] is not None else None}
+        segments,quality=daily_segments_for_coin(root,coin)
+        active=entries=exits=0;last_values={}
+        for bars in segments:
+            sides=[];scores=[]
+            for i in range(len(bars)):
+                if i<100:
+                    sides.append(0);scores.append(0);continue
+                window=bars[max(0,i-499):i+1]
+                side,atr,score=donchian_signal(window)
+                sides.append(side);scores.append(score)
+            active+=sum(1 for x in sides if x)
+            entries+=sum(1 for i,x in enumerate(sides) if x and (i==0 or not sides[i-1]))
+            exits+=sum(1 for i,x in enumerate(sides) if not x and i>0 and sides[i-1])
+            if len(bars)>=101:
+                final=donchian_signal(bars[-500:])
+                if (sides[-1],scores[-1])!=(final[0],final[2]):raise AssertionError(f"{coin}: Donchian replay differs from production _signal")
+                last_values={"last_side":("LONG" if sides[-1]>0 else "SHORT" if sides[-1]<0 else None),
+                    "last_vote_score":scores[-1],"last_atr_pct":str(final[1]) if final[1] is not None else None}
+        per_symbol[coin]={"daily_bars":quality["valid_daily_bars"],"valid_segments":quality["valid_daily_segments"],
+            "active_signal_days":active,"entry_transitions":entries,"exit_transitions":exits,**last_values,"data_quality":quality}
         total_active+=active;total_entries+=entries;total_exits+=exits
     return {"strategy":"DONCHIAN / ensemble_trend_following","universe":per_symbol,
         "totals":{"active_signal_days":total_active,"entry_transitions":total_entries,"exit_transitions":total_exits},
-        "validation":"production _signal() reused for every historical prefix on a rolling 500-daily-bar window matching live kline limits"}
+        "validation":"production _signal() reused for every historical daily prefix on rolling 500-day windows; invalid source candles are reported and split into separate warm-up segments"}
 
-def audit_b_balanced(root):
-    bars=read_hourly(root/"toobit_1h_BTC.csv")
-    funding,funding_meta=read_funding(root/"toobit_funding_BTC.csv")
-    runner=BBalancedRunner()
-    runner.warmup(bars[:249])
-    event_counts=Counter();rsi_samples=[];last_rsi=None
-    for bar in bars[249:]:
-        ts=int(bar.timestamp.timestamp()*1000)
-        events=runner.tick(bar,funding.get(ts,0.0))
-        for event in events:
-            key=event.split(" ",1)[0]
-            event_counts[key]+=1
-        if runner.state.last_4h_bar_ts==bar.timestamp and runner.state.last_rsi_value is not None:
-            last_rsi=runner.state.last_rsi_value;rsi_samples.append(last_rsi)
-    return {"strategy":"B_BALANCED / b_balanced_3x","symbol":"BTC-SWAP-USDT","hourly_bars":len(bars),
-        "warmup_bars":249,"processed_bars":len(bars)-249,"last_rsi":last_rsi,
-        "rsi_observations":len(rsi_samples),"regime_active":runner.state.regime_active,
-        "open_position_at_end":runner.state.position_state in {"open","pending_exit"},
-        "position_state_at_end":runner.state.position_state,"event_counts":dict(event_counts),
-        "completed_trades":len(runner.trades),"trade_exit_reasons":dict(Counter(t.exit_reason for t in runner.trades)),
-        "funding":funding_meta,"funding_warning":"Toobit endpoint may expose only its latest 1,000 settlements; funding-adjusted PnL is not certified unless coverage spans the entire test interval",
-        "validation":"production BBalancedRunner.warmup()/tick() reused directly; source entry, regime, stop and cooldown state machine replayed"}
-
-def main():
-    ap=argparse.ArgumentParser();ap.add_argument("--data",default="research-data");ap.add_argument("--out",default="research-data")
-    args=ap.parse_args();root=Path(args.data)
-    results={"source":"Toobit public historical candles","scope":"signal and entry-condition replay for current live strategy modules",
-        "safety":"read-only; no account or order APIs imported or called",
-        "strategies":{"ST_BB":audit_st_bb(root),"DONCHIAN":audit_donchian(root),"B_BALANCED":audit_b_balanced(root)},
-        "limitations":["This run validates signal calculations and entry/exit state transitions, not exchange fills or portfolio PnL.",
-        "Historical mark-price candles and historical order-book snapshots are not collected; stop execution and IOC slippage cannot be fill-accurately simulated.",
-        "ST_BB and DONCHIAN portfolio sizing/rebalancing are not simulated as account-level fills.",
-        "B_BALANCED funding records may cover only the latest public page; do not treat net PnL as complete without full funding coverage."]}
-    dest=Path(args.out);dest.mkdir(parents=True,exist_ok=True)
-    (dest/"three_strategy_backtest.json").write_text(json.dumps(results,indent=2,default=str),encoding="utf-8")
-    print(json.dumps(results,indent=2,default=str))
-if __name__=="__main__":main()
