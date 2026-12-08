@@ -1,6 +1,6 @@
 # Origin First Touch + Highlander + ML — isolated Toobit research
 
-**Status: scaffold only. No strategy port, model training, market-data download, or backtest has been completed.**
+**Status: isolated deterministic setup/entry/exit engine implemented and CI-tested. Full Highlander confluence parity, 54-feature ML pipeline, model training, Toobit data validation, and backtest are not complete.**
 
 ## Safety boundary
 
@@ -34,10 +34,12 @@ The helper in time_alignment.py implements this rule. test_time_alignment.py tes
 
 - [x] Create isolated research branch and scaffold.
 - [x] Add conservative closed-bar alignment helper and synthetic boundary tests.
-- [ ] Port upstream signal/label logic into this directory, preserving source attribution.
-- [ ] Add regression tests for each audited leakage location.
+- [x] Implement independent deterministic engulf setup, delayed activation, 1m outcome resolver, configurable R-cost, and UTC data validation in strategy_engine.py.
+- [ ] Implement event-time-correct Highlander state machine and full confluence/54-feature parity.
+- [x] Add regression tests for setup close-time availability and rejection of pre-close activation.
+- [ ] Add full strategy outcome/ambiguity regression matrix and Highlander state-transition tests.
 - [x] Add a manual, public-data-only Toobit OHLCV/mark-price collector and artifact workflow; collector execution and live API compatibility are still pending.\n- [ ] Execute collection in GitHub Actions; inspect symbol coverage, pagination, candle gaps and endpoint compatibility.\n- [ ] Collect historical funding rates after confirming their exact pagination and retention behavior.
-- [ ] Train CatBoost with fold-local fitting and leakage-safe labels.
+- [ ] Train CatBoost with fold-local fitting, purged/embargoed labels, and leakage-safe walk-forward splits.
 - [ ] Run walk-forward backtest with Toobit-specific costs and execution rules.
 - [ ] Compare results to a simple baseline and publish reproducible artifacts.
 
