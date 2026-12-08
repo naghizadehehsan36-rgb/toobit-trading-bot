@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from toobit.ensemble_trend_following import _signal, _target_weights, _close
+from toobit.portfolio import _quantity_for_notional
 from toobit.ensemble_state import empty_state, load_state, save_state
 from toobit.supertrend_bollinger import DailyBar
 
@@ -39,6 +40,25 @@ class EnsembleStrategyTests(unittest.TestCase):
         self.assertEqual(len(weights),8)
         self.assertTrue(all(Decimal("0") < x <= Decimal("0.20") for x in weights.values()))
         self.assertLessEqual(sum(weights.values()),Decimal("1.0"))
+
+    def test_minimum_order_upsize_is_allowed_only_within_explicit_capacity(self):
+        from unittest.mock import Mock
+        client = Mock()
+        client.get_contract.return_value = {
+            "contractMultiplier": "1",
+            "minTradePrecision": "0.1",
+            "filters": [{"filterType": "LOT_SIZE", "minQty": "0.5", "stepSize": "0.1"}],
+        }
+        quantity = _quantity_for_notional(
+            client, "TEST-SWAP-USDT", Decimal("20"), Decimal("100"),
+            max_notional=Decimal("50"),
+        )
+        self.assertEqual(quantity, Decimal("0.5"))
+        with self.assertRaisesRegex(ValueError, "only 40"):
+            _quantity_for_notional(
+                client, "TEST-SWAP-USDT", Decimal("20"), Decimal("100"),
+                max_notional=Decimal("40"),
+            )
 
     def test_position_state_preserves_long_and_short_ownership(self):
         with tempfile.TemporaryDirectory() as tmp:
