@@ -96,12 +96,13 @@ def portfolio_replay(root, strategy):
         cost=equity*turnover*cost_rate
         fees+=equity*turnover*FEE_PER_SIDE; slippage+=equity*turnover*SLIPPAGE_PER_SIDE
         equity=max(0.0,equity-cost)
-        transitions+=sum(1 for k in keys if bool(weights.get(k,0))!=bool(target.get(k,0)))
-        trade_count+=sum(1 for k in keys if not weights.get(k,0) and target.get(k,0))
+        transitions+=sum(1 for k in keys if (weights.get(k,0)>0)!=(target.get(k,0)>0) or (weights.get(k,0)<0)!=(target.get(k,0)<0))
+        trade_count+=sum(1 for k in keys if (weights.get(k,0)==0 and target.get(k,0)!=0) or (weights.get(k,0)*target.get(k,0)<0))
+        exit_count+=sum(1 for k in keys if (weights.get(k,0)!=0 and target.get(k,0)==0) or (weights.get(k,0)*target.get(k,0)<0))
         weights=target
         peak=max(peak,equity);maxdd=max(maxdd,(peak-equity)/peak if peak else 0)
     # Liquidate the remaining marked portfolio at the final close.
-    final_turnover=sum(weights.values()); exit_cost=equity*final_turnover*(FEE_PER_SIDE+SLIPPAGE_PER_SIDE)
+    final_turnover=sum(abs(v) for v in weights.values()); exit_cost=equity*final_turnover*(FEE_PER_SIDE+SLIPPAGE_PER_SIDE)
     fees+=equity*final_turnover*FEE_PER_SIDE;slippage+=equity*final_turnover*SLIPPAGE_PER_SIDE
     equity=max(0.0,equity-exit_cost)
     return {"strategy":strategy,"initial_equity_usdt":INITIAL,"ending_equity_usdt":round(equity,8),
