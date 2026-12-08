@@ -1,0 +1,63 @@
+name: Origin Highlander - collect Toobit research data
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Historical range in days (1-365)"
+        required: true
+        default: "30"
+        type: string
+      symbols:
+        description: "Comma-separated base assets"
+        required: true
+        default: "BTC,SOL,SUI,XRP,DOGE,LTC,AVAX,ADA,XLM,LINK,HBAR,TRX,TON"
+        type: string
+      skip_mark:
+        description: "Skip mark-price candles"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: origin-highlander-data-collection
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: research/origin-highlander-toobit
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Collect public Toobit market data
+        env:
+          DAYS: ${{ inputs.days }}
+          SYMBOLS: ${{ inputs.symbols }}
+          SKIP_MARK: ${{ inputs.skip_mark }}
+        run: |
+          args=(--days "$DAYS" --symbols "$SYMBOLS" --output research-data/origin-highlander)
+          if [[ "$SKIP_MARK" == "true" ]]; then
+            args+=(--skip-mark)
+          fi
+          python research/origin_highlander/collect_toobit_data.py "${args[@]}"
+
+      - name: Upload data and manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: toobit-origin-highlander-data-${{ github.run_id }}
+          path: research-data/origin-highlander/
+          if-no-files-found: warn
+          retention-days: 14
