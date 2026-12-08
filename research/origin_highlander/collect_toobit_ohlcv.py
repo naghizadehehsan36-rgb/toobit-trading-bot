@@ -93,7 +93,10 @@ def collect(symbol: str, interval: str, start_ms: int, end_ms: int) -> dict[str,
                 all_rows[ts] = row
                 accepted.append(ts)
         if accepted:
-            next_cursor = max(accepted) + step
+            # Re-request the last candle as an overlap. Toobit's startTime
+            # boundary behaves exclusively in this endpoint; the overlap
+            # prevents losing the first candle at a page boundary.
+            next_cursor = max(accepted)
             if next_cursor <= cursor:
                 raise RuntimeError(f"Pagination stalled for {symbol} {interval} at {cursor}")
             cursor = next_cursor
