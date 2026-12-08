@@ -87,7 +87,7 @@ def portfolio_replay(root, strategy):
         if strategy=="ST_BB":
             target={k:min(.20,1/len(active)) for k in active} if active else {}
         else:
-            target={k:float(v) for k,v in _target_weights(list(active.values())).items()}
+            target={k:float(v)*int(active[k]["side"]) for k,v in _target_weights(list(active.values())).items()}
         # Daily target portfolio rebalance is executed after the signal close;
         # transaction costs are charged on one-way turnover.
         keys=set(weights)|set(target); turnover=sum(abs(target.get(k,0)-weights.get(k,0)) for k in keys)
