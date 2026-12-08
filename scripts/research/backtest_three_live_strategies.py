@@ -53,10 +53,16 @@ def read_funding(path):
 
 def daily_for_coin(root,coin):
     raw=read_12h(root/f"toobit_12h_{coin}.csv")
+    for row in raw:
+        opened,op,hi,lo,cl=int(row[0]),float(row[1]),float(row[2]),float(row[3]),float(row[4])
+        if hi < max(op,cl,lo) or lo > min(op,cl,hi):
+            raise ValueError(f"{coin}: Toobit returned inconsistent OHLC at open_time_ms={opened}: open={op}, high={hi}, low={lo}, close={cl}; refusing to repair or skip source data")
     last_open=max(int(r[0]) for r in raw)
     server_time=last_open+TWELVE_HOURS_MS+1
-    bars=pair_12h_into_daily(raw,server_time_ms=server_time)
-    return bars
+    try:
+        return pair_12h_into_daily(raw,server_time_ms=server_time)
+    except Exception as exc:
+        raise ValueError(f"{coin}: Toobit daily-bar validation failed: {type(exc).__name__}: {exc}") from exc
 
 def audit_st_bb(root):
     per_symbol={};total_signal_days=0;total_entries=0;total_exits=0
