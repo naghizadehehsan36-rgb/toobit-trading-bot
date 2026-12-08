@@ -189,7 +189,7 @@ def _quantity_for_notional(
     multiplier = _d(contract["contractMultiplier"], "contract multiplier")
     minimum_valid = (minimum / step).to_integral_value(rounding="ROUND_CEILING") * step
     minimum_notional = minimum_valid * price * multiplier
-    allowed_notional = notional if max_notional is None else min(notional if max_notional < notional else max_notional, max_notional)
+    allowed_notional = notional if max_notional is None else max_notional
     raw = notional / (price * multiplier)
     quantity = (raw / step).to_integral_value(rounding=ROUND_DOWN) * step
     if quantity < minimum_valid:
