@@ -62,12 +62,21 @@ def contract_map():
         if not isinstance(item, dict):
             continue
         symbol = item.get("symbol")
-        base = item.get("baseAsset") or item.get("baseCoin")
+        # Futures exchangeInfo uses baseAsset values such as "BTC-SWAP-USDT";
+        # the underlying field is the canonical base ticker ("BTC").
+        underlying = item.get("underlying")
+        base_asset = item.get("baseAsset") or item.get("baseCoin")
         quote = item.get("quoteAsset") or item.get("quoteCoin")
         status = item.get("status")
-        if not base and isinstance(symbol, str) and symbol.endswith("-SWAP-USDT"):
+        if isinstance(underlying, str) and underlying:
+            base = underlying
+        elif isinstance(base_asset, str) and base_asset.endswith("-SWAP-USDT"):
+            base = base_asset.split("-")[0]
+        elif isinstance(symbol, str) and symbol.endswith("-SWAP-USDT"):
             base = symbol.split("-")[0]
-        if isinstance(base, str) and (quote in (None, "USDT")) and status == "TRADING" and isinstance(symbol, str):
+        else:
+            base = base_asset
+        if isinstance(base, str) and (quote in (None, "USDT")) and status == "TRADING" and isinstance(symbol, str) and symbol.endswith("-SWAP-USDT"):
             found[base.upper()] = {"symbol": symbol, "status": status, "raw": item}
     return found
 
