@@ -123,5 +123,37 @@ class IsolatedLiveRunnerTests(unittest.TestCase):
         self.assertIs(report["completed"], True)
 
 
+    def test_b_balanced_entry_is_counted_in_live_report(self):
+        self.configure_environment(
+            account="B_BALANCED", strategy="b_balanced_3x", live="true"
+        )
+        client = self.client_for("56479424")
+        executor = Mock(return_value={
+            "mode": "B_BALANCED_CYCLE",
+            "opened_positions": [{"symbol": "BTC-SWAP-USDT", "side": "LONG"}],
+            "closed_positions": [],
+            "not_traded_opportunities": [],
+        })
+        import toobit.strategies as strategies_package
+        import toobit.strategies.registry as registry_module
+
+        with patch.object(live_runner, "ToobitFuturesClient", return_value=client), \\
+             patch.object(live_runner, "_notify", return_value={"status": "sent"}), \\
+             patch.object(strategies_package, "load_builtin_strategies"), \\
+             patch.object(
+                 registry_module, "list_strategies", return_value=("b_balanced_3x",)
+             ), \\
+             patch.object(
+                 registry_module, "get_strategy_executor", return_value=executor
+             ):
+            self.assertEqual(live_runner.main(), 0)
+
+        report = json.loads(
+            (self.root / "reports" / "B_BALANCED.json").read_text()
+        )
+        self.assertEqual(report["orders_submitted"], 1)
+        self.assertEqual(len(report["positions_opened"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
