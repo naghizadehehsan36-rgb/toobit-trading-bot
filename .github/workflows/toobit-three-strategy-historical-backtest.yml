@@ -6,6 +6,7 @@ on:
       - ".github/workflows/toobit-three-strategy-historical-backtest.yml"
       - "scripts/research/collect_three_strategy_history.py"
       - "scripts/research/backtest_three_live_strategies.py"
+      - "scripts/research/simulate_three_strategy_portfolios.py"
       - "src/toobit/**"
   workflow_dispatch:
     inputs:
@@ -39,7 +40,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compile research scripts
-        run: python -m py_compile scripts/research/collect_three_strategy_history.py scripts/research/backtest_three_live_strategies.py
+        run: python -m py_compile scripts/research/collect_three_strategy_history.py scripts/research/backtest_three_live_strategies.py scripts/research/simulate_three_strategy_portfolios.py
       - name: Collect public Toobit historical candles
         run: |
           python scripts/research/collect_three_strategy_history.py \
@@ -50,6 +51,10 @@ jobs:
         env:
           PYTHONPATH: src
         run: python scripts/research/backtest_three_live_strategies.py --data research-data --out research-data
+      - name: Simulate three independent $10 portfolios (offline only)
+        env:
+          PYTHONPATH: src
+        run: python scripts/research/simulate_three_strategy_portfolios.py --data research-data --out research-data
       - name: Upload raw data, coverage manifest and backtest report
         uses: actions/upload-artifact@v7
         with:
