@@ -83,6 +83,7 @@ jobs:
               exit 1
             fi
             echo "No prior account execution artifact found; initializing the first state generation."
+          fi
 
       - name: Validate source and execute exactly one isolated strategy
         env:
