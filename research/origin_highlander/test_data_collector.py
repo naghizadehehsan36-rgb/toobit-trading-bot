@@ -37,6 +37,33 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(len(rows), 1001)
         self.assertEqual(mocked.call_args_list[1].args[1]["startTime"], 60_000_000)
 
+    def test_short_kline_page_does_not_stop_pagination(self):
+        first = [[i * 60_000, "1", "2", "1", "2", "10", 0, "20", 2, "5", "10"] for i in range(999)]
+        second = [[999 * 60_000, "2", "3", "2", "3", "11", 0, "30", 3, "6", "18"]]
+        with patch.object(collector, "get_json", side_effect=[first, second]) as mocked:
+            rows = collector.fetch_klines("BTC-SWAP-USDT", "1m", 0, 1000 * 60_000)
+        self.assertEqual(len(rows), 1000)
+        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(mocked.call_args_list[1].args[1]["startTime"], 999 * 60_000)
+
+    def test_short_mark_page_does_not_stop_pagination(self):
+        first = [{"time": i * 60_000, "open": "1", "high": "2", "low": "1", "close": "2"} for i in range(1999)]
+        second = [{"time": 1999 * 60_000, "open": "2", "high": "3", "low": "2", "close": "3"}]
+        with patch.object(collector, "get_json", side_effect=[{"data": first}, {"data": second}]) as mocked:
+            rows = collector.fetch_mark_klines("BTC-SWAP-USDT", "1m", 0, 2000 * 60_000)
+        self.assertEqual(len(rows), 2000)
+        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(mocked.call_args_list[1].args[1]["from"], 1999 * 60_000)
+
+    def test_quality_requires_full_requested_range(self):
+        rows = [[0], [60_000], [120_000], [180_000]]
+        complete = collector.quality(rows, 60_000, 0, 240_000)
+        incomplete = collector.quality(rows[1:], 60_000, 0, 240_000)
+        self.assertTrue(complete["range_covered"])
+        self.assertEqual(complete["expected_bars"], 4)
+        self.assertEqual(complete["coverage_ratio"], 1.0)
+        self.assertFalse(incomplete["range_covered"])
+
     def test_open_candle_is_excluded_at_end_boundary(self):
         rows = [
             [0, "1", "2", "1", "2", "10", 0, "20", 2, "5", "10"],
