@@ -142,6 +142,15 @@ def _build_message(
     return "\n".join(lines)
 
 
+def _notify(account: str, strategy_id: str, report: dict[str, Any]) -> dict[str, Any]:
+    """Compatibility entry point used by the runner tests; sends the readable report."""
+    return _telegram(_build_message(
+        account, strategy_id, report.get("balance"),
+        report, report.get("errors") or [],
+        report.get("timestamp_utc") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    ))
+
+
 def main() -> int:
     account = os.environ.get("TOOBIT_ACCOUNT_LABEL", "").strip()
     if account not in EXPECTED:
@@ -153,8 +162,11 @@ def main() -> int:
     key = os.environ.get("TOOBIT_API_KEY", "").strip()
     secret = os.environ.get("TOOBIT_API_SECRET", "").strip()
     if not key or not secret:
-        message = _build_message(account, strategy_id, None, None, ["کلید API یا Secret تنظیم نشده است."], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-        _telegram(message)
+        missing_report = {
+            "balance": None, "errors": ["کلید API یا Secret تنظیم نشده است."],
+            "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        _notify(account, strategy_id, missing_report)
         raise SystemExit(f"Credentials missing for {account}")
 
     state_dir = Path(os.environ.get("TOOBIT_ACCOUNT_STATE_DIR", f".state/{account}"))
@@ -176,8 +188,9 @@ def main() -> int:
         data = identity.get("data") if isinstance(identity, dict) else None
         actual_user_id = str(data.get("userId", "")).strip() if isinstance(data, dict) else ""
         if not isinstance(identity, dict) or identity.get("code") != 200 or actual_user_id != cfg["user_id"]:
-            raise RuntimeError(
-                f"تطبیق هویت حساب ناموفق بود؛ شناسه مورد انتظار {cfg['user_id']} و شناسه دریافتی {actual_user_id or 'نامشخص'}"
+            raise SystemExit(
+                f"FAIL-CLOSED identity mismatch for {account}: expected {cfg['user_id']}, "
+                f"received {actual_user_id or 'missing'}"
             )
         report["user_id"] = actual_user_id
 
@@ -185,7 +198,7 @@ def main() -> int:
         if manifest_path.exists():
             existing = json.loads(manifest_path.read_text(encoding="utf-8"))
             if existing != manifest:
-                raise RuntimeError(f"مالکیت فایل وضعیت حساب {account} با مشخصات فعلی مطابقت ندارد.")
+                raise SystemExit(f"FAIL-CLOSED state ownership manifest mismatch for {account}")
         else:
             existing_state = [p for p in state_dir.glob("*.json") if p.name != "ownership.json"]
             if existing_state:
@@ -234,6 +247,14 @@ def main() -> int:
             report["positions_closed"] = strategy_report.get("closed_positions") or strategy_report.get("closed_position") or []
             report["completed"] = True
             report["mode"] = strategy_report.get("mode", "LIVE_CYCLE_COMPLETE")
+    except SystemExit as exc:
+        errors.append(f"{str(exc)[:500]}")
+        report.update({"mode": "LIVE_CYCLE_ERROR", "completed": False, "fail_closed": True})
+        report["balance"] = balance
+        report["errors"] = errors
+        _write_json(report_path, report)
+        _notify(account, strategy_id, report)
+        raise
     except Exception as exc:
         errors.append(f"{type(exc).__name__}: {str(exc)[:500]}")
         report.update({
@@ -245,8 +266,7 @@ def main() -> int:
     report["balance"] = balance
     report["errors"] = errors
     _write_json(report_path, report)
-    message = _build_message(account, strategy_id, balance, report, errors, timestamp)
-    telegram_result = _telegram(message)
+    telegram_result = _notify(account, strategy_id, report)
     report["telegram"] = telegram_result
     _write_json(report_path, report)
     print(json.dumps(report, default=str, sort_keys=True))
