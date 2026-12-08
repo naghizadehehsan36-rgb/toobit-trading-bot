@@ -108,7 +108,8 @@ def build_feature_row(trade, hourly, btc_4h, tick_size=None):
     closed=h1.loc[h1.index+pd.Timedelta(hours=1)<=act]
     if closed.empty:raise ValueError("no completed H1 candle at activation")
     ai=h1.index.get_indexer([closed.index[-1]])[0]
-    if ai<i:raise ValueError("activation before engulf close")
+    activation_bar_index=int(h1.index.searchsorted(act.floor("h"),side="right")-1)
+    if ai<i or activation_bar_index<i:raise ValueError("activation before engulf close")
     prev,e,ab=h1.iloc[i-1],h1.iloc[i],h1.iloc[ai]
     a=_atr(h1);ae=float(a.iloc[i]);aa=float(a.iloc[ai])
     if not np.isfinite(ae) or not np.isfinite(aa) or min(ae,aa)<=0:raise ValueError("insufficient ATR history")
@@ -129,7 +130,7 @@ def build_feature_row(trade, hourly, btc_4h, tick_size=None):
     o1=_nearest(h1,eng+pd.Timedelta(hours=1),1,origin,long,tick);o4=_nearest(h4,eng+pd.Timedelta(hours=1),4,origin,long,tick4)
     f={
     "direction":direction,"session":session_of(act.hour),"htf_trend":htf,"btc_trend":bt,"day":act.day_name()[:3],
-    "bars_to_activation":int(trade.get("bars_to_activation",ai-i)),
+    "bars_to_activation":int(trade.get("bars_to_activation",activation_bar_index-i)),
     "atr_pct_at_act":round(aa/float(ab.close),5),"atr_pct_at_eng":round(ae/float(e.close),5),
     "rng_pct":round(rng/entry*100,3),"stop_pct":round(risk/entry*100,3),
     "tp1618_pct":round(abs(fib-entry)/entry*100,3),"rng_to_atr":round(rng/ae,3),
