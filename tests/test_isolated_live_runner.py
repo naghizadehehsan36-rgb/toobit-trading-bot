@@ -121,7 +121,7 @@ class IsolatedLiveRunnerTests(unittest.TestCase):
             (self.root / "reports" / "DONCHIAN.json").read_text()
         )
         self.assertIs(report["completed"], True)
-
+        self.assertEqual(os.environ["TOOBIT_AUTO_ENTRY_ENABLED"], "true")
 
     def test_b_balanced_entry_is_counted_in_live_report(self):
         self.configure_environment(
