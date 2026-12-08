@@ -138,3 +138,49 @@ def audit_donchian(root):
         "totals":{"active_signal_days":total_active,"entry_transitions":total_entries,"exit_transitions":total_exits},
         "validation":"production _signal() reused for every historical daily prefix on rolling 500-day windows; invalid source candles are reported and split into separate warm-up segments"}
 
+
+def audit_b_balanced(root):
+    bars=read_hourly(root/"toobit_1h_BTC.csv")
+    funding,funding_meta=read_funding(root/"toobit_funding_BTC.csv")
+    runner=BBalancedRunner()
+    runner.warmup(bars[:249])
+    event_counts=Counter();rsi_samples=[];last_rsi=None;funding_matches=0
+    for bar in bars[249:]:
+        ts=int(bar.timestamp.timestamp()*1000)
+        rate=funding.get(ts,0.0)
+        if ts in funding:funding_matches+=1
+        events=runner.tick(bar,rate)
+        for event in events:event_counts[event.split(" ",1)[0]]+=1
+        if runner.state.last_4h_bar_ts==bar.timestamp and runner.state.last_rsi_value is not None:
+            last_rsi=runner.state.last_rsi_value;rsi_samples.append(last_rsi)
+    return {"strategy":"B_BALANCED / b_balanced_3x","symbol":"BTC-SWAP-USDT","hourly_bars":len(bars),
+        "data_start_utc":bars[0].timestamp.isoformat(),"data_end_utc":bars[-1].timestamp.isoformat(),
+        "warmup_bars":249,"processed_bars":len(bars)-249,"last_rsi":last_rsi,
+        "rsi_observations":len(rsi_samples),"regime_active":runner.state.regime_active,
+        "open_position_at_end":runner.state.position_state in {"open","pending_exit"},
+        "position_state_at_end":runner.state.position_state,"event_counts":dict(event_counts),
+        "completed_trades":len(runner.trades),"trade_exit_reasons":dict(Counter(t.exit_reason for t in runner.trades)),
+        "funding":{**funding_meta,"settlements_matched_to_hourly_bars":funding_matches},
+        "funding_warning":"Only Toobit settlement records returned by the public endpoint are applied; coverage must overlap the full replay interval before funding-adjusted PnL can be certified.",
+        "validation":"production BBalancedRunner.warmup()/tick() reused directly; source regime, entry, re-entry, cooldown and exit state machine replayed"}
+
+def main():
+    ap=argparse.ArgumentParser()
+    ap.add_argument("--data",default="research-data")
+    ap.add_argument("--out",default="research-data")
+    args=ap.parse_args()
+    root=Path(args.data)
+    results={"source":"Toobit public historical candles",
+        "scope":"Historical signal and entry/exit-condition replay for current live strategy modules",
+        "safety":"read-only; no account or order APIs imported or called",
+        "strategies":{"ST_BB":audit_st_bb(root),"DONCHIAN":audit_donchian(root),"B_BALANCED":audit_b_balanced(root)},
+        "limitations":["This run validates signal calculations and entry/exit state transitions, not exchange fills or portfolio PnL.",
+            "Historical mark-price candles and historical order-book snapshots are not collected; stop execution and IOC slippage cannot be fill-accurately simulated.",
+            "ST_BB and DONCHIAN portfolio sizing/rebalancing are not simulated as account-level fills.",
+            "B_BALANCED funding records may cover only a bounded public history page; funding-adjusted PnL is not certified unless coverage spans the full test interval."]}
+    dest=Path(args.out);dest.mkdir(parents=True,exist_ok=True)
+    (dest/"three_strategy_backtest.json").write_text(json.dumps(results,indent=2,default=str),encoding="utf-8")
+    print(json.dumps(results,indent=2,default=str))
+
+if __name__=="__main__":
+    main()
