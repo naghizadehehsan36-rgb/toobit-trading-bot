@@ -49,5 +49,5 @@ class OrderSizingPreflightTests(unittest.TestCase):
         self.assertEqual(row["status"], "BLOCKED_MINIMUM_SIZE")
 
 
-if __(import unittest):
+if __name__ == "__main__":
     unittest.main()
