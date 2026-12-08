@@ -103,8 +103,9 @@ def fetch_klines(symbol: str, interval: str, start_ms: int, end_ms: int):
         if next_cursor <= cursor:
             raise ApiError(f"non-advancing pagination for {symbol} {interval}")
         cursor = next_cursor
-        if len(chunk) < 1000:
-            break
+        # Do not stop on a short page: Toobit may cap responses below the
+        # requested limit (observed: 999 rows for limit=1000). Continue from
+        # the last returned candle until the requested range is exhausted.
         time.sleep(0.12)
     dedup = {int(r[0]): r for r in rows}
     return [dedup[k] for k in sorted(dedup) if k + step <= end_ms]
@@ -135,8 +136,8 @@ def fetch_mark_klines(symbol: str, interval: str, start_ms: int, end_ms: int):
         if next_cursor <= cursor:
             raise ApiError(f"mark pagination did not advance for {symbol} {interval}")
         cursor = next_cursor
-        if len(chunk) < 2000:
-            break
+        # Do not stop on a short page: the endpoint may return fewer than
+        # the requested limit while older candles still remain.
         time.sleep(0.12)
     dedup = {row_time(r): r for r in rows}
     return [dedup[k] for k in sorted(dedup) if k + step <= end_ms]
@@ -150,17 +151,31 @@ def write_csv_gz(path: Path, header: list[str], rows):
         writer.writerows(rows)
 
 
-def quality(rows, step):
-    times = [int(r[0]) for r in rows]
+def quality(rows, step, start_ms=None, end_ms=None):
+    times = sorted(int(r[0]) for r in rows)
     gaps = [((b - a) // step) - 1 for a, b in zip(times, times[1:]) if b - a > step]
+    expected_bars = None
+    range_covered = None
+    if start_ms is not None and end_ms is not None:
+        expected_bars = max(0, (end_ms - start_ms) // step)
+        # A dataset only covers the requested interval when its first and
+        # last closed candles span the full interval and there are no gaps.
+        range_covered = bool(
+            times and times[0] <= start_ms + step
+            and times[-1] + step >= end_ms
+            and not gaps
+        )
     return {
-        "rows": len(rows),
+        "rows": len(times),
+        "expected_bars": expected_bars,
+        "coverage_ratio": (len(times) / expected_bars) if expected_bars else None,
         "first_open_utc": datetime.fromtimestamp(times[0] / 1000, timezone.utc).isoformat() if times else None,
         "last_open_utc": datetime.fromtimestamp(times[-1] / 1000, timezone.utc).isoformat() if times else None,
         "duplicate_open_times": len(times) - len(set(times)),
         "gap_count": len(gaps),
         "missing_bars_estimate": sum(gaps),
         "continuous": not gaps and len(times) > 0,
+        "range_covered": range_covered,
     }
 
 
@@ -204,7 +219,9 @@ def main():
             if not bars:
                 raise ApiError(f"no OHLCV data returned for {symbol} {interval}")
             write_csv_gz(out / base / f"{interval}.csv.gz", KLINE_COLUMNS, bars)
-            entry["intervals"][interval] = quality(bars, INTERVAL_MS[interval])
+            entry["intervals"][interval] = quality(
+                bars, INTERVAL_MS[interval], start_ms, end_ms
+            )
             if not args.skip_mark:
                 mark = fetch_mark_klines(symbol, interval, start_ms, end_ms)
                 if mark:
@@ -215,11 +232,32 @@ def main():
                     write_csv_gz(out / base / f"{interval}_mark.csv.gz",
                                  ["open_time", "open", "high", "low", "close", "volume", "interval"],
                                  mark_rows)
-                    entry["intervals"][f"{interval}_mark"] = quality(mark_rows, INTERVAL_MS[interval])
+                    entry["intervals"][f"{interval}_mark"] = quality(
+                        mark_rows, INTERVAL_MS[interval], start_ms, end_ms
+                    )
                 else:
                     entry["intervals"][f"{interval}_mark"] = {"rows": 0, "available": False}
         manifest["contracts"][base] = entry
-    manifest["complete"] = not missing and len(manifest["contracts"]) == len(bases)
+
+    incomplete_datasets = []
+    for base, contract in manifest["contracts"].items():
+        for interval, stats in contract["intervals"].items():
+            if stats.get("range_covered") is not True:
+                incomplete_datasets.append({
+                    "symbol": base,
+                    "interval": interval,
+                    "rows": stats.get("rows", 0),
+                    "range_covered": stats.get("range_covered"),
+                    "first_open_utc": stats.get("first_open_utc"),
+                    "last_open_utc": stats.get("last_open_utc"),
+                    "gap_count": stats.get("gap_count"),
+                })
+    manifest["incomplete_datasets"] = incomplete_datasets
+    manifest["complete"] = (
+        not missing
+        and len(manifest["contracts"]) == len(bases)
+        and not incomplete_datasets
+    )
     out.mkdir(parents=True, exist_ok=True)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(json.dumps(manifest, indent=2))
