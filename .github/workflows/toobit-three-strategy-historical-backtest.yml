@@ -1,0 +1,59 @@
+name: Toobit three-strategy historical backtest (read-only)
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/toobit-three-strategy-historical-backtest.yml"
+      - "scripts/research/collect_three_strategy_history.py"
+      - "scripts/research/backtest_three_live_strategies.py"
+      - "src/toobit/**"
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Start date (UTC, YYYY-MM-DD)"
+        required: true
+        default: "2020-01-01"
+        type: string
+      end_date:
+        description: "End date (UTC, YYYY-MM-DD)"
+        required: true
+        default: "2026-12-07"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toobit-three-strategy-historical-backtest
+  cancel-in-progress: false
+
+jobs:
+  historical-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile research scripts
+        run: python -m py_compile scripts/research/collect_three_strategy_history.py scripts/research/backtest_three_live_strategies.py
+      - name: Collect public Toobit historical candles
+        run: |
+          python scripts/research/collect_three_strategy_history.py \
+            --start "${{ inputs.start_date || '2020-01-01' }}" \
+            --end "${{ inputs.end_date || '2026-12-07' }}" \
+            --out research-data
+      - name: Run current live strategy signal replays
+        env:
+          PYTHONPATH: src
+        run: python scripts/research/backtest_three_live_strategies.py --data research-data --out research-data
+      - name: Upload raw data, coverage manifest and backtest report
+        uses: actions/upload-artifact@v7
+        with:
+          name: toobit-three-strategy-historical-backtest
+          path: research-data/
+          retention-days: 30
+          if-no-files-found: error
