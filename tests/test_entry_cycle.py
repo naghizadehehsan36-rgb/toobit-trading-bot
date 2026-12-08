@@ -146,7 +146,7 @@ class SupertrendPortfolioCycleTests(unittest.TestCase):
         }
         client = Mock()
         client.get_futures_positions.side_effect = [[position], [position], [], []]
-        client.flash_close_position.return_value = {"closed": True}
+        client.close_position_with_ioc_and_preserve_stop.return_value = {"closed": True}
         with patch.dict(os.environ, {
             "TOOBIT_LIVE_TRADING_ENABLED": "true",
             "TOOBIT_AUTO_ENTRY_ENABLED": "false",
@@ -155,7 +155,11 @@ class SupertrendPortfolioCycleTests(unittest.TestCase):
             result = run_portfolio_cycle(client, allow_entries=False, allow_exits=True)
         self.assertEqual(result["mode"], "STRATEGY_EXIT_RECONCILIATION")
         self.assertEqual(len(result["closed_positions"]), 1)
-        client.flash_close_position.assert_called_once_with("BTC-SWAP-USDT", "LONG")
+        client.close_position_with_ioc_and_preserve_stop.assert_called_once_with(
+            "BTC-SWAP-USDT", "LONG", allow_live_close=True, require_stop=False,
+            require_isolated=True, max_slippage=Decimal("0.00045"),
+        )
+        client.flash_close_position.assert_not_called()
         client.cancel_position_exit_orders.assert_called_once_with("BTC-SWAP-USDT", "LONG")
         client.set_position_stop_loss.assert_not_called()
         client.set_position_take_profit.assert_not_called()

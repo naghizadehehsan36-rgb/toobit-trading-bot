@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import time
+import uuid
 from decimal import Decimal, ROUND_DOWN
 from pathlib import Path
 from typing import Any
@@ -233,6 +234,58 @@ def _persist_open_position(client: Any, state: dict[str, Any], symbol: str) -> d
     return row
 
 
+def _recover_pending_strategy_orders(client: Any, state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Recover strategy-owned IOC entries after an interrupted process.
+
+    A pending intent is never resubmitted. The exchange order is queried by
+    its persisted clientOrderId; unresolved lookups fail closed.
+    """
+    recovered: list[dict[str, Any]] = []
+    for client_id, pending in list(state.get("pending_orders", {}).items()):
+        order = client.get_regular_order(client_order_id=client_id)
+        if (order.get("clientOrderId") != client_id
+                or order.get("symbol") != pending["symbol"]
+                or order.get("positionSide") != "LONG"
+                or order.get("side") != "BUY"):
+            raise RuntimeError(f"Pending Supertrend order identity mismatch: {client_id}")
+        status = order.get("status")
+        if status not in {"FILLED", "CANCELED", "REJECTED"}:
+            client.cancel_regular_order(client_order_id=client_id)
+            order = client.get_regular_order(client_order_id=client_id)
+            if order.get("clientOrderId") != client_id or order.get("status") not in {"FILLED", "CANCELED", "REJECTED"}:
+                raise RuntimeError(f"Pending Supertrend order remains ambiguous: {client_id}")
+            status = order.get("status")
+        if order.get("type") != "LIMIT" or order.get("timeInForce") != "IOC":
+            raise RuntimeError(f"Pending Supertrend order type mismatch: {client_id}")
+        original = _d(order.get("origQty", "0"), "recovered original quantity")
+        executed = _d(order.get("executedQty", "0"), "recovered executed quantity")
+        expected = _d(pending.get("quantity_contracts", "0"), "pending quantity")
+        if original != expected or executed < 0 or executed > original:
+            raise RuntimeError(f"Pending Supertrend order quantity mismatch: {client_id}")
+        if status == "FILLED" and executed != original:
+            raise RuntimeError(f"Filled Supertrend order quantity is inconsistent: {client_id}")
+        if executed > 0 and _d(order.get("avgPrice", "0"), "recovered average price") <= 0:
+            raise RuntimeError(f"Pending Supertrend order fill price is invalid: {client_id}")
+        if executed > 0:
+            rows = _open_positions(client)
+            matches = [row for row in rows if row.get("symbol") == pending["symbol"] and row.get("side") == "LONG"]
+            if len(matches) != 1:
+                raise RuntimeError(f"Filled Supertrend order has no unique exchange position: {client_id}")
+            row = matches[0]
+            key = f"{pending['symbol']}|LONG"
+            state["positions"][key] = {
+                "symbol": pending["symbol"], "side": "LONG",
+                "quantity_contracts": format(_d(row["position"], "recovered position quantity"), "f"),
+                "entry_price": format(_d(row["avgPrice"], "recovered average entry"), "f"),
+                "opened_at_ms": int(pending.get("created_at_ms", time.time() * 1000)),
+            }
+        state["pending_orders"].pop(client_id, None)
+        save_strategy_state(os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT), state)
+        recovered.append({"client_order_id": client_id, "symbol": pending["symbol"],
+                          "status": order.get("status"), "executed_quantity": executed})
+    return recovered
+
+
 def _submit_strategy_order(
     client: Any, state: dict[str, Any], symbol: str, notional: Decimal,
     *, is_add: bool = False,
@@ -251,6 +304,15 @@ def _submit_strategy_order(
             raise RuntimeError(f"{symbol} existing strategy position is not 1x; it must be closed before adding")
     mark = _d(client.get_mark_price(symbol), "mark price")
     quantity = _quantity_for_notional(client, symbol, notional, mark)
+    client_id = "stbb-" + uuid.uuid4().hex[:24]
+    state.setdefault("pending_orders", {})[client_id] = {
+        "client_order_id": client_id, "symbol": symbol, "side": "LONG",
+        "quantity_contracts": format(quantity, "f"),
+        "notional_usdt": format(notional, "f"),
+        "action": "ADD" if is_add else "ENTRY",
+        "created_at_ms": int(time.time() * 1000),
+    }
+    save_strategy_state(os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT), state)
     order = client.place_ioc_limit_order(
         symbol=symbol,
         side="LONG",
@@ -260,10 +322,13 @@ def _submit_strategy_order(
         max_slippage=BACKTEST_SLIPPAGE,
         enforce_daily_loss_limit=False,
         require_isolated_margin=True,
+        client_order_id=client_id,
     )
     executed = _d(order.get("executedQuantity", "0"), "executed IOC quantity")
     if executed > 0:
         row = _persist_open_position(client, state, symbol)
+        state["pending_orders"].pop(client_id, None)
+        save_strategy_state(os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT), state)
         return {
             "symbol": symbol, "action": "ADD" if is_add else "ENTRY",
             "requested_notional_usdt": notional,
@@ -273,6 +338,8 @@ def _submit_strategy_order(
             "position_entry_price": _d(row["avgPrice"], "position average entry"),
             "order_status": order.get("status"),
         }
+    state["pending_orders"].pop(client_id, None)
+    save_strategy_state(os.getenv("TOOBIT_STRATEGY_STATE_PATH", STATE_PATH_DEFAULT), state)
     return {
         "symbol": symbol, "action": "NOT_FILLED",
         "requested_notional_usdt": notional,
@@ -290,7 +357,10 @@ def _close_strategy_position(client: Any, state: dict[str, Any], symbol: str) ->
         return {"symbol": symbol, "closed": True, "already_flat": True}
     if row.get("side") != "LONG":
         raise RuntimeError(f"strategy-managed position {symbol} is not LONG")
-    close = client.flash_close_position(symbol, "LONG")
+    close = client.close_position_with_ioc_and_preserve_stop(
+        symbol, "LONG", allow_live_close=True, require_stop=False,
+        require_isolated=True, max_slippage=BACKTEST_SLIPPAGE,
+    )
     if close.get("closed") is not True:
         raise RuntimeError(f"exchange did not confirm strategy exit for {symbol}")
     # Remove legacy protective orders only after exchange-confirmed flat state.
@@ -375,6 +445,9 @@ def _run_supertrend_bollinger_cycle(
         result["mode"] = "PREVIEW_ONLY"
         result["reason"] = "Live trading gate is closed; no exchange mutations were attempted"
         return result
+
+    recovered_orders = _recover_pending_strategy_orders(api, state)
+    result["recovered_orders"] = recovered_orders
 
     # Exit checks always run before considering new entries. Only positions
     # explicitly recorded in strategy_state.json are bot-managed by this strategy.

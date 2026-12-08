@@ -10,7 +10,7 @@ VERSION = 1
 
 
 def empty_state() -> dict[str, Any]:
-    return {"version": VERSION, "last_processed_session_ms": 0, "positions": {}}
+    return {"version": VERSION, "last_processed_session_ms": 0, "positions": {}, "pending_orders": {}}
 
 
 def load_strategy_state(path: str | os.PathLike[str]) -> dict[str, Any]:
@@ -23,8 +23,15 @@ def load_strategy_state(path: str | os.PathLike[str]) -> dict[str, Any]:
             raise ValueError("unsupported strategy-state version")
         last = int(payload.get("last_processed_session_ms", 0))
         positions = payload.get("positions")
-        if last < 0 or not isinstance(positions, dict):
+        pending = payload.get("pending_orders", {})
+        if last < 0 or not isinstance(positions, dict) or not isinstance(pending, dict):
             raise ValueError("malformed strategy-state root")
+        for client_id, row in pending.items():
+            if (not isinstance(client_id, str) or not isinstance(row, dict)
+                    or row.get("client_order_id") != client_id
+                    or not isinstance(row.get("symbol"), str)
+                    or row.get("side") != "LONG"):
+                raise ValueError("malformed pending strategy order")
         normalized = {}
         for key, row in positions.items():
             if not isinstance(row, dict):
@@ -44,6 +51,7 @@ def load_strategy_state(path: str | os.PathLike[str]) -> dict[str, Any]:
             "version": VERSION,
             "last_processed_session_ms": last,
             "positions": normalized,
+            "pending_orders": {key: dict(row) for key, row in pending.items()},
         }
     except (OSError, TypeError, KeyError, ValueError, AttributeError) as exc:
         raise ValueError(f"cannot safely load strategy state: {exc}") from exc
@@ -54,8 +62,15 @@ def save_strategy_state(path: str | os.PathLike[str], state: dict[str, Any]) -> 
         raise ValueError("invalid strategy state")
     last = int(state.get("last_processed_session_ms", 0))
     positions = state.get("positions")
-    if last < 0 or not isinstance(positions, dict):
+    pending = state.get("pending_orders", {})
+    if last < 0 or not isinstance(positions, dict) or not isinstance(pending, dict):
         raise ValueError("invalid strategy-state fields")
+    for client_id, row in pending.items():
+        if (not isinstance(client_id, str) or not isinstance(row, dict)
+                or row.get("client_order_id") != client_id
+                or not isinstance(row.get("symbol"), str)
+                or row.get("side") != "LONG"):
+            raise ValueError("invalid pending strategy order")
     clean = {}
     for key, row in positions.items():
         if not isinstance(row, dict):
@@ -72,6 +87,7 @@ def save_strategy_state(path: str | os.PathLike[str], state: dict[str, Any]) -> 
         "version": VERSION,
         "last_processed_session_ms": last,
         "positions": clean,
+        "pending_orders": {key: dict(row) for key, row in pending.items()},
     }
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
