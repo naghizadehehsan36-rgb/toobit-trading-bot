@@ -1,0 +1,55 @@
+name: Toobit order sizing preflight (read-only)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/15 * * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  sizing-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - account: ST_BB
+            strategy: supertrend_bollinger
+            api_key_secret: TOOBIT_ST_BB_API_KEY
+            secret_key_secret: TOOBIT_ST_BB_SECRET_KEY
+          - account: DONCHIAN
+            strategy: ensemble_trend_following
+            api_key_secret: TOOBIT_DONCHIAN_API_KEY
+            secret_key_secret: TOOBIT_DONCHIAN_SECRET_KEY
+          - account: B_BALANCED
+            strategy: b_balanced_3x
+            api_key_secret: TOOBIT_B_BALANCED_API_KEY
+            secret_key_secret: TOOBIT_B_BALANCED_SECRET_KEY
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run read-only sizing preflight
+        env:
+          PYTHONPATH: src
+          TOOBIT_ACCOUNT_LABEL: ${{ matrix.account }}
+          TOOBIT_STRATEGY_ID: ${{ matrix.strategy }}
+          TOOBIT_API_KEY: ${{ secrets[matrix.api_key_secret] }}
+          TOOBIT_API_SECRET: ${{ secrets[matrix.secret_key_secret] }}
+          TOOBIT_PREFLIGHT_REPORT_PATH: reports/preflight-${{ matrix.account }}.json
+        run: |
+          set -euo pipefail
+          python -m compileall -q src scripts
+          python -m unittest tests.test_order_sizing_preflight -v
+          python scripts/preflight_order_sizing.py
+      - name: Upload preflight report
+        if: always() && hashFiles('reports/preflight-${{ matrix.account }}.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: toobit-sizing-preflight-${{ matrix.account }}-${{ github.run_id }}
+          path: reports/preflight-${{ matrix.account }}.json
+          retention-days: 30
