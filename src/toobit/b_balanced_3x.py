@@ -845,7 +845,9 @@ def execute(
             ref_price = D(str(latest.close))
             try:
                 qty = _quantity_for_notional(api, notional, ref_price, available_balance=available)
-                api.configure_strategy_leverage(SYMBOL, SOURCE_CONFIG["exchange_leverage"], notional)
+                contract = api.get_contract(SYMBOL)
+                planned_notional = qty * ref_price * D(str(contract["contractMultiplier"]))
+                api.configure_strategy_leverage(SYMBOL, SOURCE_CONFIG["exchange_leverage"], planned_notional)
                 execution["entry_in_flight"] = True
                 execution["entry_attempted"] = True
                 _save_execution_state(exec_path, execution)
@@ -880,7 +882,7 @@ def execute(
                 pos = runner.state.open_position
                 pos.entry_price = float(actual_entry)
                 pos.quantity_contracts = str(actual_qty)
-                pos.actual_frac = float(notional / equity)
+                pos.actual_frac = float(actual_qty * actual_entry * D(str(contract["contractMultiplier"])) / equity)
                 if exit_event and runner.trades:
                     # In the source runner a same-candle wick can close the
                     # simulated position immediately after ENTRY_FILL.
