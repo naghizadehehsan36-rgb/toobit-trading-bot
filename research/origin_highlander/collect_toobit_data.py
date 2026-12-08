@@ -161,7 +161,7 @@ def quality(rows, step, start_ms=None, end_ms=None):
         # A dataset only covers the requested interval when its first and
         # last closed candles span the full interval and there are no gaps.
         range_covered = bool(
-            times and times[0] <= start_ms + step
+            times and times[0] <= start_ms
             and times[-1] + step >= end_ms
             and not gaps
         )
