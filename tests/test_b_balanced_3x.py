@@ -194,6 +194,45 @@ class BBalancedRuleTests(unittest.TestCase):
         notional = available * Decimal(str(SOURCE_CONFIG["base_frac"]))
         self.assertEqual(notional, Decimal("27.22"))
 
+    def test_catch_up_recovers_multiple_contiguous_closed_bars(self):
+        from toobit.b_balanced_3x import _catch_up_bars, _parse_bar, INTERVAL_MS
+        start = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
+        rows = [[int(start.timestamp() * 1000 + i * INTERVAL_MS),
+                 "100", "101", "99", "100", "1"] for i in range(1, 4)]
+        market = Mock()
+        market.klines.return_value = rows
+        with patch("toobit.b_balanced_3x.ToobitMarketData", return_value=market):
+            result = _catch_up_bars(
+                Mock(), start, int(start.timestamp() * 1000 + 4 * INTERVAL_MS),
+                [_parse_bar(row) for row in rows],
+            )
+        self.assertEqual(len(result), 3)
+        self.assertEqual(result[0].timestamp, start.replace(hour=1))
+        self.assertEqual(result[-1].timestamp, start.replace(hour=3))
+
+    def test_catch_up_fails_closed_on_missing_hour(self):
+        from toobit.b_balanced_3x import _catch_up_bars, _parse_bar, INTERVAL_MS
+        start = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
+        rows = [[int(start.timestamp() * 1000 + i * INTERVAL_MS),
+                 "100", "101", "99", "100", "1"] for i in (1, 3)]
+        market = Mock()
+        market.klines.return_value = rows
+        with patch("toobit.b_balanced_3x.ToobitMarketData", return_value=market):
+            with self.assertRaisesRegex(RuntimeError, "missing, duplicate, or out-of-order"):
+                _catch_up_bars(
+                    Mock(), start, int(start.timestamp() * 1000 + 4 * INTERVAL_MS),
+                    [_parse_bar(row) for row in rows],
+                )
+
+    def test_tick_can_replay_missed_bar_without_generating_entry(self):
+        runner = BBalancedRunner()
+        runner.state.regime_active = True
+        runner.state.current_zone = RegimeZone(1, bar(0).timestamp, zone_high=100.0)
+        events = runner.tick(bar(1), allow_entries=False)
+        self.assertFalse(any("ENTRY_SIGNAL" in event for event in events))
+        self.assertEqual(runner.state.position_state, "flat")
+        self.assertEqual(runner.last_bar_ts, bar(1).timestamp)
+
     def test_preview_does_not_process_the_same_closed_bar_twice(self):
         import os
         with tempfile.TemporaryDirectory() as tmp:
