@@ -186,7 +186,7 @@ class BBalancedRunner:
         self.rsi_buffer = [bar.close for bar in bars][-2000:]
         self.last_bar_ts = bars[-1].timestamp
 
-    def tick(self, bar: MarketBar, funding_rate: float = 0.0) -> list[str]:
+    def tick(self, bar: MarketBar, funding_rate: float = 0.0, *, allow_entries: bool = True) -> list[str]:
         events: list[str] = []
         # 1. Execute prior pending orders at this bar's open (paper-state fill).
         if self.state.pending_order:
@@ -206,7 +206,8 @@ class BBalancedRunner:
         # 5. Entry checks.
         if self.state.position_state == "flat" and self.state.regime_active and self.state.current_zone:
             self.state.bars_since_last_exit += 1
-            self._check_entry_signal(bar, events)
+            if allow_entries:
+                self._check_entry_signal(bar, events)
         self.last_bar_ts = bar.timestamp
         return events
 
@@ -459,6 +460,43 @@ def _closed_bars(client: ToobitFuturesClient) -> tuple[int, list[MarketBar]]:
     return server, bars
 
 
+def _catch_up_bars(
+    client: ToobitFuturesClient, last_bar_ts: datetime, server_time_ms: int,
+    recent_bars: list[MarketBar],
+) -> list[MarketBar]:
+    """Return all completed hourly bars after persisted state in strict order."""
+    expected_first = int(last_bar_ts.timestamp() * 1000) + INTERVAL_MS
+    latest_ts = recent_bars[-1].timestamp
+    if latest_ts <= last_bar_ts:
+        return []
+    by_ts = {int(bar.timestamp.timestamp() * 1000): bar for bar in recent_bars}
+    if len(by_ts) == len(recent_bars) and int(last_bar_ts.timestamp() * 1000) in by_ts:
+        candidates = [bar for bar in recent_bars if bar.timestamp > last_bar_ts]
+    else:
+        market = ToobitMarketData(client)
+        rows = market.klines(
+            SYMBOL, interval="1h", limit=1000,
+            start_time_ms=expected_first, end_time_ms=server_time_ms,
+        )
+        parsed = [_parse_bar(row) for row in rows]
+        candidates = sorted(
+            (bar for bar in parsed
+             if int(bar.timestamp.timestamp() * 1000) >= expected_first
+             and int(bar.timestamp.timestamp() * 1000) + INTERVAL_MS <= server_time_ms),
+            key=lambda bar: bar.timestamp,
+        )
+        if not candidates or candidates[-1].timestamp < latest_ts:
+            raise RuntimeError("B_balanced_3x catch-up window is incomplete; fail-closed recovery required")
+    previous = last_bar_ts
+    for bar in candidates:
+        if int((bar.timestamp - previous).total_seconds() * 1000) != INTERVAL_MS:
+            raise RuntimeError("B_balanced_3x catch-up contains a missing, duplicate, or out-of-order hourly bar")
+        previous = bar.timestamp
+    if previous != latest_ts:
+        raise RuntimeError("B_balanced_3x catch-up does not reach the latest completed hourly bar")
+    return candidates
+
+
 def _account_available(client: ToobitFuturesClient) -> Decimal:
     rows = [x for x in client.get_futures_balance() if x.get("coin") == "USDT"]
     if len(rows) != 1:
@@ -704,8 +742,16 @@ def execute(
     runner = BBalancedRunner.load(state_path)
     latest = bars[-1]
     no_new_bar = bool(runner.last_bar_ts and latest.timestamp <= runner.last_bar_ts)
-    if not no_new_bar and runner.last_bar_ts and int((latest.timestamp - runner.last_bar_ts).total_seconds() * 1000) != INTERVAL_MS:
-        raise RuntimeError("Missed or out-of-order B_balanced_3x hourly bar; fail-closed catch-up required")
+    catch_up: list[MarketBar] = []
+    if not no_new_bar and runner.last_bar_ts:
+        catch_up = _catch_up_bars(api, runner.last_bar_ts, server, bars)
+        if len(catch_up) > 1 and runner.state.position_state != "flat":
+            raise RuntimeError(
+                "B_balanced_3x missed hourly bars while a position/order is active; "
+                "automatic replay is unsafe and manual exchange reconciliation is required"
+            )
+        for missed_bar in catch_up[:-1]:
+            runner.tick(missed_bar, allow_entries=False)
 
     if no_new_bar and (not live_enabled or (not allow_entries and not allow_exits)):
         return {
@@ -718,12 +764,16 @@ def execute(
 
     if not live_enabled or not allow_entries and not allow_exits:
         preview = BBalancedRunner.load(state_path)
+        if catch_up:
+            for missed_bar in catch_up[:-1]:
+                preview.tick(missed_bar, allow_entries=False)
         events = preview.tick(latest)
         preview.save(state_path)
         return {
             "strategy_id": STRATEGY_ID, "mode": "PREVIEW_ONLY",
             "symbol": SYMBOL, "interval": "1h",
             "latest_closed_bar": _iso(latest.timestamp),
+            "catch_up_bars_replayed": max(0, len(catch_up) - 1),
             "close": latest.close, "last_rsi": preview.state.last_rsi_value,
             "position_state": preview.state.position_state,
             "events": events, "live_orders_allowed": False,
@@ -774,6 +824,7 @@ def execute(
         "strategy_id": STRATEGY_ID, "mode": "B_BALANCED_CYCLE",
         "symbol": SYMBOL, "interval": "1h",
         "latest_closed_bar": _iso(latest.timestamp),
+        "catch_up_bars_replayed": max(0, len(catch_up) - 1),
         "events": events, "last_rsi": runner.state.last_rsi_value,
         "position_state": runner.state.position_state,
         "reconciliation": reconciliation, "available_balance_usdt": available,
