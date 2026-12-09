@@ -204,9 +204,10 @@ class BBalancedRunner:
         if self.state.position_state == "open" and self.state.open_position:
             self._check_open_position(bar, funding_rate, events)
         # 5. Entry checks.
-        if allow_entries and self.state.position_state == "flat" and self.state.regime_active and self.state.current_zone:
+        if self.state.position_state == "flat" and self.state.regime_active and self.state.current_zone:
             self.state.bars_since_last_exit += 1
-            self._check_entry_signal(bar, events)
+            if allow_entries:
+                self._check_entry_signal(bar, events)
         self.last_bar_ts = bar.timestamp
         return events
 
