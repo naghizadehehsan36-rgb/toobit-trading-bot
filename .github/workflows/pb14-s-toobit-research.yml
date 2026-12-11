@@ -1,0 +1,43 @@
+name: PB14-S Toobit historical research backtest
+
+on:
+  push:
+    branches:
+      - research/pb14-s-toobit
+    paths:
+      - "research/pb14_s_toobit/**"
+      - ".github/workflows/pb14-s-toobit-research.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pb14-s-toobit-research
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout isolated research branch
+        uses: actions/checkout@v7
+        with:
+          ref: research/pb14-s-toobit
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Run PB14-S reconstruction against Toobit prices
+        run: python research/pb14_s_toobit/backtest.py
+
+      - name: Upload full report and trade ledger
+        if: always() && hashFiles('pb14_s_report.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: pb14-s-toobit-backtest-report
+          path: pb14_s_report.json
+          retention-days: 30
