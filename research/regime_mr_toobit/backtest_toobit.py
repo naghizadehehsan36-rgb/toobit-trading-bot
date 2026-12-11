@@ -190,7 +190,14 @@ def main():
         time.sleep(.1)
     raw=[t for t in raw if t["exit_type"]!="OPEN"]
     if len(frames)<3 or len(raw)<60:
-        result={"verdict":"DATA_OR_SAMPLE_INSUFFICIENT","reason":"Need >=3 assets and >=60 completed raw trades before fitting the SVM.","coverage":coverage,"raw_trade_count":len(raw)}
+        dates=[t["entry_time"] for t in raw]
+        result={"verdict":"DATA_OR_SAMPLE_INSUFFICIENT_FOR_SVM",
+                "reason":"The full SVM candidate is not testable with fewer than 60 completed source-family trades. Raw Family-A trades are reported as diagnostics only.",
+                "coverage":coverage,"raw_trade_count":len(raw),
+                "data_period_start":min(x["first_utc"] for x in coverage if x.get("first_utc")),
+                "data_period_end":max(x["last_utc"] for x in coverage if x.get("last_utc")),
+                "raw_family_a_diagnostic":stats(raw,"raw_FAM_A_all_available")}
+        if raw: pd.DataFrame(raw).to_csv(OUT/"raw_trades.csv",index=False)
         (OUT/"backtest_report.json").write_text(json.dumps(result,indent=2)); print(json.dumps(result,indent=2)); return
     above=pd.DataFrame({s:(f.close>f.ema20).astype(float) for s,f in frames.items()}).sort_index()
     breadth=above.mean(axis=1,skipna=True); breadth_pct=breadth.rolling(100,min_periods=50).rank(pct=True)*100
