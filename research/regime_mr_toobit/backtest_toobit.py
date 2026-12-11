@@ -164,7 +164,7 @@ def stats(trades,label):
     return {"label":label,"n":len(x),"win_rate":float((rs>0).mean()),"profit_factor":pf,
             "net_R":float(rs.sum()),"mean_R":float(rs.mean()),"ending_equity_100_risk1pct":eq,
             "return_pct":float((eq/100-1)*100),"max_drawdown_pct":float(mdd*100),
-            "profitable_months":sum(v>0 for v in monthly.values()),"months":len(monthly),
+            "profitable_months":int(sum(v>0 for v in monthly.values())),"months":int(len(monthly)),
             "fee_per_side":FEE_PER_SIDE,"slippage_per_side":SLIP_PER_SIDE}
 
 def main():
