@@ -31,21 +31,20 @@ def get(path,params):
     raise RuntimeError(str(err))
 
 def fetch():
-    rows=[];seen=set();cursor=int(time.time()*1000);pages=0
-    earliest=cursor-DAYS*24*60*60*1000
-    while cursor>earliest:
-        batch=get("/quote/v1/klines",{"symbol":SYMBOL,"interval":INTERVAL,"startTime":earliest,"endTime":cursor,"limit":1000})
-        if not isinstance(batch,list) or not batch: break
-        fresh=[]
-        for z in batch:
-            if isinstance(z,list) and len(z)>=6:
-                ts=int(z[0])
-                if ts not in seen:seen.add(ts);fresh.append(z)
-        if not fresh:break
-        rows.extend(fresh);pages+=1
-        oldest=min(int(z[0]) for z in fresh)
-        if oldest>=cursor or len(batch)<1000:break
-        cursor=oldest-1;time.sleep(.08)
+    rows=[];seen=set();now=int(time.time()*1000)
+    earliest=now-DAYS*24*60*60*1000
+    # Query small windows to avoid the exchange endpoint's per-request historical cap.
+    window=3*24*60*60*1000
+    end=now;pages=0
+    while end>earliest:
+        start=max(earliest,end-window)
+        batch=get("/quote/v1/klines",{"symbol":SYMBOL,"interval":INTERVAL,"startTime":start,"endTime":end,"limit":1000})
+        if isinstance(batch,list):
+            for z in batch:
+                if isinstance(z,list) and len(z)>=6:
+                    ts=int(z[0])
+                    if start<=ts<=end and ts not in seen:seen.add(ts);rows.append(z)
+        pages+=1;end=start-1;time.sleep(.05)
     if not rows:raise RuntimeError("No Toobit candles returned")
     d=pd.DataFrame(rows)
     d["time"]=pd.to_datetime(pd.to_numeric(d[0]),unit="ms",utc=True)
