@@ -4,7 +4,7 @@
 No account credentials, private endpoints, or order placement are used.
 """
 from __future__ import annotations
-import csv, io, json, math, os, statistics, sys, time, zipfile
+import bisect, csv, io, json, math, os, statistics, sys, time, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
@@ -150,6 +150,7 @@ def main():
     # Compute 24h positioning velocity using exact timestamps (not row offsets),
     # and 12h price range from all Toobit candles, including bars with missing metrics.
     price_by_t = {x[0]: x[1:] for x in prices}
+    price_times = sorted(price_by_t)
     for r in rows:
         prev = m.get(r["t"] - 24*60*60*1000)
         if prev:
@@ -157,7 +158,9 @@ def main():
             r["ret_vel_pp"] = (r["ret"] - prev[1])*100
         else:
             r["top_vel_pp"] = None; r["ret_vel_pp"] = None
-        window = [v for t,v in price_by_t.items() if r["t"]-12*60*60*1000 < t <= r["t"]]
+        left = bisect.bisect_right(price_times, r["t"]-12*60*60*1000)
+        right = bisect.bisect_right(price_times, r["t"])
+        window = [price_by_t[t] for t in price_times[left:right]]
         if len(window) >= 120:
             r["range12_pct"] = (max(v[1] for v in window)/min(v[2] for v in window)-1)*100
         else:
