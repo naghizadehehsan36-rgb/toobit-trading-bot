@@ -166,8 +166,13 @@ def main():
         else:
             r["range12_pct"] = None
 
-    trades=[]; pos=None; signal_count=0; equity=INITIAL_EQUITY; curve=[equity]
+    trades=[]; pos=None; signal_count=0; equity=INITIAL_EQUITY; curve=[equity]; was_eligible=False
     for i,r in enumerate(rows):
+        eligible = (r["top_vel_pp"] is not None and r["range12_pct"] is not None
+                    and 0.56 <= r["avg"] <= 0.68 and r["top_vel_pp"] < -1.0
+                    and r["ret_vel_pp"] > 1.0 and r["range12_pct"] < 2.5)
+        new_signal = eligible and not was_eligible
+        was_eligible = eligible
         if pos is not None:
             held = i-pos["entry_i"]
             # Protective stop and trailing stop are evaluated on candle extremes.
@@ -207,11 +212,7 @@ def main():
                 pos["trail"] = candidate if pos["trail"] is None else min(pos["trail"],candidate)
             continue
 
-        if r["top_vel_pp"] is None or r["range12_pct"] is None:
-            continue
-        eligible = (0.56 <= r["avg"] <= 0.68 and r["top_vel_pp"] < -1.0
-                    and r["ret_vel_pp"] > 1.0 and r["range12_pct"] < 2.5)
-        if eligible:
+        if new_signal:
             signal_count += 1
             # Enter at next candle open to avoid same-bar look-ahead.
             if i+1 < len(rows):
