@@ -131,7 +131,7 @@ def run_backtest(bars, funding, coverage, failures, funding_status):
     close.index=pd.to_datetime(close.index,unit="ms",utc=True)
     # Use completed daily closes only. Momentum is 14 sessions with a one-day skip;
     # volatility is trailing 20 daily returns. Positions earn next-session returns.
-    ret=close.pct_change()
+    ret=close.pct_change(fill_method=None)
     mom=close.shift(2)/close.shift(16)-1
     vol=ret.shift(1).rolling(20,min_periods=15).std()
     score=mom/vol.replace(0,np.nan)
@@ -188,7 +188,7 @@ def run_backtest(bars, funding, coverage, failures, funding_status):
         "out_of_sample_30pct":metrics(net.iloc[split:]),
         "limitations":["Not historical order-book/fill simulation.","Daily OHLCV cannot model intraday stop execution.",
             "Funding pagination uses backward endId cursors; per-symbol coverage is reported and must be checked for cursor exhaustion.",
-            "Current active universe introduces survivorship bias.","Daily PF is a daily-return proxy, not trade-level PF.",
+            "Current active universe introduces survivorship bias.","Missing daily candles are not forward-filled; returns are computed only when adjacent observations exist.","Daily PF is a daily-return proxy, not trade-level PF.",
             "Minimum order sizes/step sizes and contract multipliers are exported in exchangeInfo but not used to model $10 account feasibility."],
         "collection":{"failed_symbols":failures,"coverage":coverage,"funding_coverage":funding_status}}
     (OUT/"xs_momentum_backtest.json").write_text(json.dumps(report,indent=2))
