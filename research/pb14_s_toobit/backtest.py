@@ -11,8 +11,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-START = datetime(2024, 4, 1, tzinfo=timezone.utc)
-END = datetime(2026, 4, 4, tzinfo=timezone.utc)
+START = datetime(2025, 9, 25, tzinfo=timezone.utc)
+END = datetime(2026, 12, 12, tzinfo=timezone.utc)
 SYMBOL = "BTC-SWAP-USDT"
 BINANCE_SYMBOL = "BTCUSDT"
 INTERVAL_MS = 5 * 60 * 1000
@@ -75,30 +75,29 @@ def download_metrics():
     return [(t, *v) for t, v in sorted(dedup.items())], missing
 
 def fetch_toobit_chunk(start_ms, end_ms):
-    # The documented USDT-M historical endpoint is markPrice/klines;
-    # /quote/v1/klines returned an empty array for the contract symbol.
-    params = urlencode({"symbol": SYMBOL, "interval": "5m", "limit": 2000,
-                        "from": start_ms, "to": end_ms})
-    raw = get("https://api.toobit.com/quote/v1/markPrice/klines?" + params)
-    payload = json.loads(raw.decode("utf-8"))
-    if not isinstance(payload, dict) or payload.get("code") != 200 or not isinstance(payload.get("data"), list):
-        raise RuntimeError(f"Toobit mark-price kline API error: {payload}")
+    # Futures contract klines are returned by this endpoint; verified with
+    # the live BTC-SWAP-USDT contract symbol. Keep the original contract data.
+    params = urlencode({"symbol": SYMBOL, "interval": "5m", "limit": 1000,
+                        "startTime": start_ms, "endTime": end_ms})
+    raw = get("https://api.toobit.com/quote/v1/klines?" + params)
+    data = json.loads(raw.decode("utf-8"))
+    if isinstance(data, dict):
+        raise RuntimeError(f"Toobit contract kline API error: {data}")
     out = []
-    for row in payload["data"]:
-        if isinstance(row, dict):
+    for row in data:
+        if isinstance(row, list) and len(row) >= 6:
             try:
-                t = int(row["time"])
-                o,h,l,c = (float(row[k]) for k in ("open","high","low","close"))
+                t = int(row[0]); o,h,l,c = map(float, row[1:5])
                 if t > 0 and min(o,h,l,c) > 0 and h >= max(o,l,c) and l <= min(o,h,c):
                     out.append((t,o,h,l,c))
-            except (KeyError, ValueError, TypeError):
+            except (ValueError, TypeError):
                 continue
     return out
 
 def download_toobit():
     start_ms = int(START.timestamp()*1000)
     end_ms = int(END.timestamp()*1000)
-    chunk_ms = 2000 * INTERVAL_MS
+    chunk_ms = 1000 * INTERVAL_MS
     all_rows = {}
     cursor = start_ms
     calls = 0
@@ -249,7 +248,7 @@ def main():
       "strategy":"PB14-S V3b (reported rules; independent implementation)",
       "source":"https://github.com/MG-Trading-Terminal/trading-strategy/blob/main/strategies/positioning-based-btc.md",
       "signal_source":"Binance USD-M daily metrics archive, 5m",
-      "execution_source":"Toobit BTC-SWAP-USDT 5m Mark Price OHLC (public historical endpoint)",
+      "execution_source":"Toobit BTC-SWAP-USDT 5m contract OHLCV",
       "requested_period":{"start":START.isoformat(),"end":END.isoformat()},
       "actual_overlap":{"start":datetime.fromtimestamp(rows[0]["t"]/1000,timezone.utc).isoformat(),
                         "end":datetime.fromtimestamp(rows[-1]["t"]/1000,timezone.utc).isoformat(),
@@ -274,7 +273,7 @@ def main():
                  "oos_trades":len(oos),"oos_win_rate_pct":round(100*len(oos_w)/len(oos),2) if oos else None,
                  "oos_profit_factor":round(oos_gp/oos_gl,4) if oos_gl else (None if not oos_w else "infinite")},
       "limitations":["Signals use Binance BTCUSDT positioning while fills use Toobit BTC-SWAP-USDT: cross-exchange basis and participant populations differ.",
-                     "Toobit public futures historical endpoint supplies Mark Price OHLC, not traded-contract OHLC; fills are approximated from Mark Price with slippage. Stop-first if both hard/trailing levels touched in one candle.",
+                     "Historical fills use contract OHLCV candles; exact order-book execution is unavailable. Stop-first if both hard/trailing levels touched in one candle.",
                      "Funding is excluded; reported PF 3.25 is a source claim, not an expected outcome.",
                      "The source report does not publish executable code or trade-by-trade PB14-S ledger; this is an independent reconstruction.",
                      "Source document contains an internal count/PF inconsistency: 78 trades are attributed to PF 1.48 before a final V3b PF 3.25 claim."],
