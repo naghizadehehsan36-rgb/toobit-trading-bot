@@ -1,0 +1,1 @@
+Re-run note: the first successful data audit/backtest run returned 13 completed raw Family-A trades across eight assets. The SVM candidate was correctly withheld due to insufficient training observations. This rerun adds a raw-only diagnostic summary; it does not change the SVM sample gate.
