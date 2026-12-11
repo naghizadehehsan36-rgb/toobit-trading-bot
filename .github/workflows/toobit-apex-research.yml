@@ -1,0 +1,35 @@
+name: Toobit APEX 180-day breakout research
+on:
+  push:
+    branches:
+      - research/apex-breakout-toobit
+    paths:
+      - "research/apex_toobit/**"
+      - ".github/workflows/toobit-apex-research.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: toobit-apex-breakout-research
+  cancel-in-progress: true
+jobs:
+  collect-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip pandas numpy
+      - name: Collect Toobit 4h history and run APEX replication
+        run: python research/apex_toobit/collect_backtest.py
+      - name: Upload reproducible data and results
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: toobit-apex-breakout-research
+          path: research/apex_toobit/data/
+          if-no-files-found: warn
+          retention-days: 30
