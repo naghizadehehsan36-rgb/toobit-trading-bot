@@ -70,9 +70,10 @@ def calc(d):
     return x.dropna()
 
 def run_symbol(x,sym):
-    a=x.reset_index(); out=[]; pos=None
+    a=x.reset_index(); out=[]; pos=None; pending=None
     for i in range(1,len(a)):
         r=a.iloc[i]; prev=a.iloc[i-1]
+        # Existing positions are managed using this candle's OHLC.
         if pos:
             side=pos["side"]; stop=pos["stop"]; target=pos["target"]
             sh=(r.low<=stop) if side==1 else (r.high>=stop)
@@ -81,7 +82,6 @@ def run_symbol(x,sym):
             if sh: reason="STOP_OR_TRAIL"; px=stop
             elif th: reason="TARGET"; px=target
             else:
-                # trail only after 2R favorable excursion, based solely on completed bar
                 fav=(r.close-pos["entry"])*side/pos["risk"]
                 if fav>=2:
                     candidate=r.close-2.5*r.atr if side==1 else r.close+2.5*r.atr
@@ -95,16 +95,18 @@ def run_symbol(x,sym):
                             "exit_time":r.time.isoformat(),"entry":pos["entry"],"exit":fill,"exit_reason":reason,
                             "gross_return_pct":gross*100,"net_return_pct":net*100,"net_return_fraction":net})
                 pos=None
-        if pos is None:
-            long=(r.close>r.ema200 and r.ema200>prev.ema200 and r.adx>=22 and r.close>r.upper)
-            short=(r.close<r.ema200 and r.ema200<prev.ema200 and r.adx>=22 and r.close<r.lower)
-            if long or short:
-                side=1 if long else -1
-                entry=r.open*(1+SLIP if side==1 else 1-SLIP)
-                risk=2.0*r.atr
-                stop=entry-side*risk
-                target=entry+side*5.0*risk
-                pos={"side":side,"entry":entry,"stop":stop,"target":target,"risk":risk,"entry_i":i,"time":r.time}
+        # Signal is known only after previous candle closes; enter at current candle open.
+        if pos is None and pending is not None:
+            side=pending
+            entry=r.open*(1+SLIP if side==1 else 1-SLIP)
+            risk=2.0*prev.atr
+            stop=entry-side*risk
+            target=entry+side*5.0*risk
+            pos={"side":side,"entry":entry,"stop":stop,"target":target,"risk":risk,"entry_i":i,"time":r.time}
+        # Build a new signal from the fully closed current candle for next candle entry.
+        long=(r.close>r.ema200 and r.ema200>prev.ema200 and r.adx>=22 and r.close>r.upper)
+        short=(r.close<r.ema200 and r.ema200<prev.ema200 and r.adx>=22 and r.close<r.lower)
+        pending=1 if long else (-1 if short else None)
     if pos:
         r=a.iloc[-1]; fill=r.close*(1-SLIP if pos["side"]==1 else 1+SLIP)
         gross=pos["side"]*(fill-pos["entry"])/pos["entry"]; net=gross-2*FEE
