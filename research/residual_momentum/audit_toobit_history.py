@@ -117,7 +117,7 @@ def main():
                 "last_utc": iso(last) if last else None,
                 "covers_dev_start_2020": bool(first and first <= 1577836800000),
                 "covers_oos_2024_start": bool(first and first <= 1704067200000),
-                "reaches_oos_end_2025": bool(last and last >= 1767139200000)
+                "reaches_oos_end_2025": bool(last and last >= 1767222000000)
             })
         except Exception as exc:
             errors.append({"asset": asset, "symbol": symbol, "error": str(exc)})
