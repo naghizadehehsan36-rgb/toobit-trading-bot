@@ -1,0 +1,35 @@
+name: Toobit regime-aware mean reversion research backtest
+on:
+  push:
+    branches:
+      - research/regime-mr-toobit
+    paths:
+      - "research/regime_mr_toobit/**"
+      - ".github/workflows/toobit-regime-mr-research.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: toobit-regime-mr-research
+  cancel-in-progress: true
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip numpy pandas scikit-learn
+      - name: Run read-only Toobit historical backtest
+        run: python research/regime_mr_toobit/backtest_toobit.py
+      - name: Upload backtest report and trade data
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: toobit-regime-mr-backtest
+          path: research/regime_mr_toobit/data/
+          if-no-files-found: warn
+          retention-days: 30
