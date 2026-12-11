@@ -1,0 +1,35 @@
+name: Toobit Multi-Timeframe Trend Retest research backtest
+on:
+  push:
+    branches:
+      - research/mtf-trend-retest-toobit
+    paths:
+      - "research/mtf_trend_retest_toobit/**"
+      - ".github/workflows/toobit-mtf-trend-retest-research.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: toobit-mtf-trend-retest-research
+  cancel-in-progress: true
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip numpy pandas
+      - name: Run read-only Toobit backtest
+        run: python research/mtf_trend_retest_toobit/backtest.py
+      - name: Upload report and trade ledger
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: toobit-mtf-trend-retest-backtest
+          path: research/mtf_trend_retest_toobit/data/
+          if-no-files-found: warn
+          retention-days: 30
