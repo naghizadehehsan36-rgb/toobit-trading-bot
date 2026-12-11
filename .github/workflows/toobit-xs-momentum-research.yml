@@ -1,0 +1,37 @@
+name: Toobit XS Momentum historical data and backtest
+on:
+  push:
+    branches:
+      - research/xs-momentum-toobit-history
+    paths:
+      - "research/portfolio_lab/**"
+      - ".github/workflows/toobit-xs-momentum-research.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: toobit-xs-momentum-research
+  cancel-in-progress: false
+jobs:
+  collect-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip pandas numpy
+      - name: Collect maximum available Toobit daily history and run XS momentum backtest
+        run: python research/portfolio_lab/xs_momentum_collect_backtest.py
+      - name: Upload raw data and reproducible results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: toobit-xs-momentum-research
+          path: research/portfolio_lab/data/
+          if-no-files-found: warn
+          retention-days: 30
