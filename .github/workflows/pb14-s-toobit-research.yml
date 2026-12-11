@@ -31,6 +31,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Diagnose public Toobit historical candle endpoints
+        run: python research/pb14_s_toobit/diagnose_toobit.py
+
       - name: Run PB14-S reconstruction against Toobit prices
         run: python research/pb14_s_toobit/backtest.py
 
