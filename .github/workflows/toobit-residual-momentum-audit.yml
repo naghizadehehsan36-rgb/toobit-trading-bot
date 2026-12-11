@@ -1,5 +1,11 @@
 name: Toobit residual momentum data availability audit
 on:
+  push:
+    branches:
+      - research/residual-momentum-toobit-audit
+    paths:
+      - "research/residual_momentum/**"
+      - ".github/workflows/toobit-residual-momentum-audit.yml"
   workflow_dispatch:
 permissions:
   contents: read
