@@ -12,7 +12,7 @@ permissions:
   actions: write
 concurrency:
   group: toobit-xs-momentum-research
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   collect-and-backtest:
     runs-on: ubuntu-latest
