@@ -147,16 +147,19 @@ def main():
     # De-duplicate timestamps defensively.
     unique = {r["t"]:r for r in rows}
     rows = [unique[t] for t in sorted(unique)]
-    # Build rolling extrema and 24h velocity on the aligned common timeline.
-    for i,r in enumerate(rows):
-        if i >= 288:
-            r["top_vel_pp"] = (r["top"] - rows[i-288]["top"])*100
-            r["ret_vel_pp"] = (r["ret"] - rows[i-288]["ret"])*100
+    # Compute 24h positioning velocity using exact timestamps (not row offsets),
+    # and 12h price range from all Toobit candles, including bars with missing metrics.
+    price_by_t = {x[0]: x[1:] for x in prices}
+    for r in rows:
+        prev = m.get(r["t"] - 24*60*60*1000)
+        if prev:
+            r["top_vel_pp"] = (r["top"] - prev[0])*100
+            r["ret_vel_pp"] = (r["ret"] - prev[1])*100
         else:
             r["top_vel_pp"] = None; r["ret_vel_pp"] = None
-        if i >= 143:
-            w = rows[i-143:i+1]
-            r["range12_pct"] = (max(x["h"] for x in w)/min(x["l"] for x in w)-1)*100
+        window = [v for t,v in price_by_t.items() if r["t"]-12*60*60*1000 < t <= r["t"]]
+        if len(window) >= 120:
+            r["range12_pct"] = (max(v[1] for v in window)/min(v[2] for v in window)-1)*100
         else:
             r["range12_pct"] = None
 
