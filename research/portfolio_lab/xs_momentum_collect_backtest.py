@@ -47,10 +47,12 @@ def main():
     for n,symbol in enumerate(universe,1):
         cursor=0; seen=set(); count=0; first=None; last=None
         try:
-            # Forward pagination from epoch: each request asks for up to 1000 daily bars.
+            # Backward pagination: Toobit caps each response at 1000 bars.
+            # Repeatedly move endTime to just before the oldest bar returned.
+            end_cursor=now
             for page in range(100):
                 data=get("/quote/v1/klines",{"symbol":symbol,"interval":"1d",
-                    "startTime":cursor,"endTime":now,"limit":1000})
+                    "startTime":0,"endTime":end_cursor,"limit":1000})
                 if not isinstance(data,list) or not data: break
                 fresh=[]
                 for k in data:
@@ -66,9 +68,10 @@ def main():
                         "low":float(k[3]),"close":float(k[4]),"volume":float(k[5]),
                         "quote_volume":float(k[7]) if len(k)>7 else np.nan})
                 count+=len(fresh)
-                next_cursor=max(int(k[0]) for k in fresh)+DAY
-                if next_cursor<=cursor or len(data)<1000: break
-                cursor=next_cursor
+                oldest=min(int(k[0]) for k in fresh)
+                next_end=oldest-1
+                if next_end>=end_cursor or len(data)<1000: break
+                end_cursor=next_end
                 time.sleep(0.12)
             coverage.append({"symbol":symbol,"bars":count,
                 "first_utc":datetime.fromtimestamp(first/1000,timezone.utc).isoformat() if first else None,
@@ -82,22 +85,42 @@ def main():
     bars=bars.drop_duplicates(["symbol","time"]).sort_values(["symbol","time"])
     bars.to_csv(OUT/"daily_ohlcv.csv",index=False)
     (OUT/"coverage.json").write_text(json.dumps({"coverage":coverage,"failures":failures},indent=2))
-    # Funding history endpoint uses ID cursors, not time cursors. Capture the
-    # maximum documented page for every contract; do not imply this is complete.
+    # Funding history is paginated by ID. The API returns recent rows by default;
+    # pass endId just below the oldest ID from the previous page to walk backward.
     funding=[]; funding_status=[]
     for n,symbol in enumerate(universe,1):
+        seen_ids=set(); count=0; cursor=None; pages=0; pagination_ok=True
         try:
-            data=get("/api/v1/futures/historyFundingRate",{"symbol":symbol,"limit":1000})
-            if isinstance(data,list):
+            for page in range(100):
+                params={"symbol":symbol,"limit":1000}
+                if cursor is not None: params["endId"]=cursor
+                data=get("/api/v1/futures/historyFundingRate",params)
+                if not isinstance(data,list) or not data: break
+                fresh=[]
                 for x in data:
+                    fid=str(x.get("id",""))
+                    if not fid or fid in seen_ids: continue
+                    seen_ids.add(fid); fresh.append(x)
+                if not fresh: break
+                for x in fresh:
                     funding.append({"symbol":symbol,"id":str(x.get("id","")),
                         "settleTime":int(x["settleTime"]),"settleRate":float(x["settleRate"]),
                         "period":x.get("period","")})
-                funding_status.append({"symbol":symbol,"records":len(data),"page_limit":1000,
-                    "pagination":"single documented maximum page; completeness not certified"})
-            else: funding_status.append({"symbol":symbol,"records":0,"error":"unexpected response"})
-        except Exception as e: funding_status.append({"symbol":symbol,"records":0,"error":str(e)})
-        print(f"[funding {n}/{len(universe)}] {symbol}",flush=True)
+                count+=len(fresh); pages+=1
+                oldest=min(int(x["id"]) for x in fresh)
+                next_cursor=oldest-1
+                if cursor is not None and next_cursor>=cursor:
+                    pagination_ok=False; break
+                if len(data)<1000: break
+                cursor=next_cursor
+                time.sleep(0.12)
+            funding_status.append({"symbol":symbol,"records":count,"pages":pages,
+                "pagination":"backward endId cursor" if pagination_ok else "cursor did not move; incomplete",
+                "completeness":"reached response shorter than 1000 or no older records" if pagination_ok else "not certified"})
+        except Exception as e:
+            funding_status.append({"symbol":symbol,"records":count,"pages":pages,"error":str(e),
+                "completeness":"partial"})
+        print(f"[funding {n}/{len(universe)}] {symbol}: {count} records, {pages} pages",flush=True)
         time.sleep(0.12)
     pd.DataFrame(funding).drop_duplicates(["symbol","id"]).to_csv(OUT/"funding_history.csv",index=False)
     (OUT/"funding_coverage.json").write_text(json.dumps(funding_status,indent=2))
@@ -158,13 +181,13 @@ def run_backtest(bars, funding, coverage, failures, funding_status):
             "survivorship_bias":"Current exchangeInfo only; delisted contracts not discoverable in this collector."},
         "data":{"first_bar":pd.to_datetime(bars.time.min(),unit="ms",utc=True).isoformat(),
             "last_bar":pd.to_datetime(bars.time.max(),unit="ms",utc=True).isoformat(),
-            "common_days":int(close.dropna().shape[0]),"daily_rows":int(len(bars)),
+            "fully_common_universe_days":int(close.dropna().shape[0]),"days_with_10plus_assets":int((close.notna().sum(axis=1)>=10).sum()),"daily_rows":int(len(bars)),
             "funding_records":int(len(funding)),"funding_treatment":funding_note},
         "costs":{"taker_fee_per_side_bps":5,"slippage_per_side_bps":4.5,"turnover_cost":"turnover * (fee + slippage)"},
         "full_sample":metrics(net),"in_sample_70pct":metrics(net.iloc[:split]),
         "out_of_sample_30pct":metrics(net.iloc[split:]),
         "limitations":["Not historical order-book/fill simulation.","Daily OHLCV cannot model intraday stop execution.",
-            "Funding records may be incomplete due to the documented 1000-row maximum page and ID cursor pagination.",
+            "Funding pagination uses backward endId cursors; per-symbol coverage is reported and must be checked for cursor exhaustion.",
             "Current active universe introduces survivorship bias.","Daily PF is a daily-return proxy, not trade-level PF.",
             "Minimum order sizes/step sizes and contract multipliers are exported in exchangeInfo but not used to model $10 account feasibility."],
         "collection":{"failed_symbols":failures,"coverage":coverage,"funding_coverage":funding_status}}
