@@ -1,5 +1,5 @@
 name: UniversalMACD Toobit 5m research backtest
-# Validate availability at earliest known historical archive date
+# Six-month multi-feed data-availability diagnostic
 # Backward-paginated historical collection revision
 
 on:
