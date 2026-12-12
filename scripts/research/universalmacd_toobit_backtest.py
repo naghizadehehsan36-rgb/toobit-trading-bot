@@ -40,21 +40,25 @@ def symbols_for(wanted):
 def collect(symbol,start,end,directory):
     directory.mkdir(parents=True,exist_ok=True)
     file=directory/(symbol.replace("/","_")+"_5m.csv")
-    cursor=start; bytime={}; calls=0
-    while cursor<=end:
-        data=get("/quote/v1/klines",{"symbol":symbol,"interval":"5m","startTime":cursor,"endTime":end,"limit":1000})
+    # Toobit returns at most the latest 1,000 candles within endTime.
+    # Walk backwards using the oldest open time in each page.
+    cursor_end=end; bytime={}; calls=0
+    while cursor_end>=start:
+        data=get("/quote/v1/klines",{"symbol":symbol,"interval":"5m","startTime":start,"endTime":cursor_end,"limit":1000})
         calls+=1
         if isinstance(data,dict): data=data.get("data",[])
         if not isinstance(data,list) or not data: break
         batch=sorted(data,key=lambda x:int(x[0])); fresh=0
         for row in batch:
             t=int(row[0])
-            if start<=t<=end and t not in bytime: bytime[t]=row[:11]; fresh+=1
-        nxt=int(batch[-1][0])+STEP
-        if nxt<=cursor or fresh==0: raise RuntimeError(f"Pagination stalled for {symbol}")
-        cursor=nxt
+            if start<=t<=cursor_end and t not in bytime: bytime[t]=row[:11]; fresh+=1
+        oldest=int(batch[0][0])
+        next_end=oldest-1
+        if next_end>=cursor_end or fresh==0:
+            raise RuntimeError(f"Backward pagination stalled for {symbol}: end={cursor_end}, oldest={oldest}")
+        cursor_end=next_end
         if len(batch)<1000: break
-        if calls%100==0: print(symbol,len(bytime),"candles")
+        if calls%100==0: print(symbol,len(bytime),"candles collected; oldest",datetime.fromtimestamp(oldest/1000,timezone.utc).isoformat())
         time.sleep(.12)
     rows=[bytime[t] for t in sorted(bytime)]
     with file.open("w",newline="",encoding="utf-8") as f:
