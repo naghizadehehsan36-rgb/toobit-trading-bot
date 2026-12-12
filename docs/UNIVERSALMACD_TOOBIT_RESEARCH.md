@@ -45,3 +45,42 @@ The report therefore sets both `coverage_complete_for_requested_range` and
 only and must not be used to approve or deploy UniversalMACD. Do not silently substitute
 1h/12h candles because that changes the tested strategy timeframe. A genuine six-month
 5m Toobit dataset (for example, an exchange-provided historical export) is still required.
+
+
+## Alternative data acquisition: official Toobit feed via TradingView
+
+Toobit announced its USDT-M/USDC-M futures market-data integration with TradingView.
+Search the TradingView symbol picker for the Toobit exchange's perpetual contract
+(e.g. Toobit BTCUSDT perpetual, commonly displayed as `BTCUSDT.P`), and verify that
+the exchange column says **Toobit** — not Binance, Bybit, or an index/aggregate feed.
+
+TradingView's chart export saves the bars currently loaded on the chart. If the full
+six-month range is not loaded, scroll/drag the chart to older dates, load the next
+historical section, and export each section. Keep the 5-minute timeframe. Merge the
+sections by appending rows; the importer sorts and removes duplicate timestamps, but
+does not invent missing candles.
+
+For each contract:
+1. Open the Toobit perpetual symbol on TradingView and select **5 minutes**.
+2. Load historical data back to 2026-06-12 (UTC) and through the latest complete candle.
+3. Use the chart menu → **Download chart data**. If the chart only has part of the range,
+   scroll further left and export the earlier segment too.
+4. Combine the exported CSV sections into one CSV for that symbol.
+5. Run the strict importer:
+
+```bash
+python scripts/research/import_tradingview_csv.py \
+  --input data/research/tradingview/BTCUSDT.P.csv \
+  --output artifacts/universalmacd/data/BTC-SWAP-USDT_5m.csv \
+  --symbol BTC-SWAP-USDT --months 6
+```
+
+The importer emits a `.coverage.json` report and exits with an error if the requested
+six-month window is incomplete or contains missing 5-minute bars. TradingView exports
+do not include Toobit's taker-buy volume, trade count, or quote-volume fields; these
+are set to zero and must not be used as if they were exchange-provided values.
+
+Repeat for each desired Toobit perpetual. Start with BTC if acquiring all symbols is
+too time-consuming. The resulting CSVs are a venue-specific chart-feed source, but
+should still be cross-checked against Toobit candles at overlapping timestamps before
+the backtest is accepted.
