@@ -164,6 +164,39 @@ def main():
               "requested_end_utc":datetime.fromtimestamp(probe_end/1000,timezone.utc).isoformat(),"error":None})
         except Exception as e:
             diagnostics.append({"feed":label,"first_page_rows":0,"error":str(e)})
+    # Test whether historical endTime/from pagination works at several points in the six-month window.
+    # Each probe asks for one UTC day; a non-empty response with timestamps inside that day
+    # is evidence that the endpoint can serve historical windows (not merely the latest page).
+    historical_days = ["2026-06-12", "2026-08-12", "2026-10-12", "2026-11-12"]
+    historical_feeds = [
+      ("futures_last_price", "/quote/v1/klines", {"symbol":"BTC-SWAP-USDT","interval":"5m","limit":1000}, "startTime", "endTime"),
+      ("spot_last_price", "/quote/v1/klines", {"symbol":"BTCUSDT","interval":"5m","limit":1000}, "startTime", "endTime"),
+      ("futures_mark_price", "/quote/v1/markPrice/klines", {"symbol":"BTC-SWAP-USDT","interval":"5m","limit":2000}, "from", "to"),
+      ("futures_index_price", "/quote/v1/index/klines", {"symbol":"BTCUSDT","interval":"5m","limit":2000}, "from", "to")
+    ]
+    historical_probes=[]
+    for day in historical_days:
+      day_start=int(pd.Timestamp(day,tz="UTC").timestamp()*1000)
+      day_end=day_start+24*60*60*1000-1
+      for label,path,base_params,start_key,end_key in historical_feeds:
+        params={**base_params,start_key:day_start,end_key:day_end}
+        try:
+          result=get(path,params)
+          rows=result.get("data",result.get("list",[])) if isinstance(result,dict) else result
+          stamps=[]
+          if isinstance(rows,list):
+            for row in rows:
+              try: stamps.append(int(row.get("time") if isinstance(row,dict) else row[0]))
+              except (TypeError,ValueError,IndexError): pass
+          in_window=[t for t in stamps if day_start<=t<=day_end]
+          historical_probes.append({"feed":label,"day":day,"rows":len(rows) if isinstance(rows,list) else 0,
+            "in_window_rows":len(in_window),"first_utc":datetime.fromtimestamp(min(in_window)/1000,timezone.utc).isoformat() if in_window else None,
+            "last_utc":datetime.fromtimestamp(max(in_window)/1000,timezone.utc).isoformat() if in_window else None,"error":None})
+        except Exception as e:
+          historical_probes.append({"feed":label,"day":day,"rows":0,"in_window_rows":0,"error":str(e)})
+        time.sleep(.1)
+    (out/"historical_window_probes.json").write_text(json.dumps(historical_probes,indent=2),encoding="utf-8")
+    print("HISTORICAL_WINDOW_PROBES",json.dumps(historical_probes))
     (out/"six_month_feed_diagnostics.json").write_text(json.dumps(diagnostics,indent=2),encoding="utf-8")
     print("SIX_MONTH_FEED_DIAGNOSTICS",json.dumps(diagnostics))
     chosen=symbols_for([x.strip().upper() for x in a.symbols.split(",") if x.strip()])
