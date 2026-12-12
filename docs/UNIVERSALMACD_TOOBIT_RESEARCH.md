@@ -27,3 +27,11 @@ range is `between(-0.02323, -0.00707)`. Buy bounds are already ordered correctly
 ## Run
 GitHub Actions → "UniversalMACD Toobit 5m research backtest" → Run workflow.
 No API keys or secrets are required. The ZIP artifact contains datasets and reports.
+
+
+## Coverage gate
+The report probes the first requested UTC day directly and records whether it is available.
+A backtest with incomplete requested-range coverage is explicitly marked exploratory
+and invalid for a strategy approval decision. The Toobit endpoint has so far returned
+only approximately 3,500 5m candles per contract in our first retrieval; the exact
+historical limit is being verified rather than assumed.
