@@ -95,6 +95,7 @@ def backtest(df,corrected,fee,slip):
         pos=None
     for i in range(1,len(df)):
         r=df.iloc[i]; prev=i-1; ts=int(r.open_time_ms); op,hi,lo=map(float,(r.open,r.high,r.low))
+        had_position = pos is not None
         if pos:
             age=(ts-pos["time"])/60000; stop=pos["price"]*(1-.318); target=pos["price"]*(1+roi(age))
             if op<=stop: close(op,ts,"stoploss_gap")
@@ -102,7 +103,8 @@ def backtest(df,corrected,fee,slip):
             elif lo<=stop: close(stop,ts,"stoploss")
             elif hi>=target: close(target,ts,"roi")
             elif bool(sell.iloc[prev]): close(op,ts,"exit_signal")
-        if pos is None and bool(buy.iloc[prev]):
+        # Never close and reopen on the same candle; a fresh entry can occur next bar.
+        if not had_position and pos is None and bool(buy.iloc[prev]):
             fill=op*(1+slip); qty=cash/(fill*(1+fee)); cost=qty*fill*(1+fee)
             pos={"time":ts,"price":fill,"qty":qty,"cost":cost}
         equity=cash+(pos["qty"]*float(r.close)*(1-fee)-pos["cost"] if pos else 0)
