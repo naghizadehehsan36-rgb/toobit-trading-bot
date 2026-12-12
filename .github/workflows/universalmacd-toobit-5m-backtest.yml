@@ -10,7 +10,7 @@ on:
       start_date:
         description: "UTC start date (YYYY-MM-DD)"
         required: true
-        default: "2022-01-01"
+        default: "2022-02-22"
       symbols:
         description: "Comma-separated Toobit USDT-M underlyings"
         required: true
@@ -42,7 +42,7 @@ jobs:
           SYMBOLS: ${{ inputs.symbols }}
         run: |
           python scripts/research/universalmacd_toobit_backtest.py \
-            --start "${START_DATE:-2022-01-01}" \
+            --start "${START_DATE:-2022-02-22}" \
             --symbols "${SYMBOLS:-BTC,ETH,SOL,XRP,DOGE,LINK,ADA,LTC,AVAX,TRX,SUI,HBAR}"
       - name: Upload datasets and reports
         uses: actions/upload-artifact@v4
