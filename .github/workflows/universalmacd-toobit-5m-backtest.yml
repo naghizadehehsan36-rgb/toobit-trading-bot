@@ -1,6 +1,9 @@
 name: UniversalMACD Toobit 5m research backtest
 
 on:
+  push:
+    branches:
+      - research/universalmacd-toobit-5m
   workflow_dispatch:
     inputs:
       start_date:
