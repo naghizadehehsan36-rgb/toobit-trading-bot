@@ -1,0 +1,41 @@
+name: UniversalMACD six-month Binance UM proxy research
+on:
+  pull_request:
+    branches:
+      - research/universalmacd-toobit-5m
+  push:
+    branches:
+      - research/universalmacd-binance-proxy-5m
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "Comma-separated Binance USD-M symbols without USDT"
+        required: true
+        default: "BTC,ETH,SOL,XRP,DOGE,LINK,ADA,LTC,AVAX,TRX,SUI,HBAR"
+permissions:
+  contents: read
+concurrency:
+  group: universalmacd-binance-proxy-research
+  cancel-in-progress: false
+jobs:
+  collect-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pandas requests
+      - name: Download six months of official Binance UM 5m archives and backtest
+        run: |
+          python scripts/research/binance_um_proxy_backtest.py \
+            --symbols "${{ inputs.symbols || 'BTC,ETH,SOL,XRP,DOGE,LINK,ADA,LTC,AVAX,TRX,SUI,HBAR' }}"
+      - name: Upload data, coverage, and results
+        uses: actions/upload-artifact@v4
+        with:
+          name: universalmacd-binance-um-5m-proxy-${{ github.run_id }}
+          path: artifacts/universalmacd-binance-proxy/
+          if-no-files-found: error
+          retention-days: 30
