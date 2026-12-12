@@ -1,5 +1,8 @@
 name: UniversalMACD six-month Binance UM proxy research
 on:
+  pull_request:
+    branches:
+      - research/universalmacd-toobit-5m
   push:
     branches:
       - research/universalmacd-binance-proxy-5m
