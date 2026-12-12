@@ -73,10 +73,23 @@ def collect(symbol,start,end,directory):
 def roi(age):
     return .213 if age<27 else .099 if age<60 else .03 if age<164 else 0.0
 
+def talib_ema(series,period):
+    # TA-Lib EMA seeds with the SMA of the first period, then applies alpha=2/(n+1).
+    values=pd.to_numeric(series,errors="coerce").to_numpy(dtype=float)
+    out=[float("nan")]*len(values)
+    if len(values)<period: return pd.Series(out,index=series.index)
+    seed=sum(values[:period])/period
+    out[period-1]=seed; alpha=2.0/(period+1)
+    prev=seed
+    for i in range(period,len(values)):
+        prev=(values[i]-prev)*alpha+prev
+        out[i]=prev
+    return pd.Series(out,index=series.index)
+
 def signals(df,corrected):
     c=df.close.astype(float)
-    e12=c.ewm(span=12,adjust=False,min_periods=12).mean()
-    e26=c.ewm(span=26,adjust=False,min_periods=26).mean()
+    e12=talib_ema(c,12)
+    e26=talib_ema(c,26)
     u=e12/e26-1
     buy=u.between(-.01416,-.01176).fillna(False)
     # Upstream reversed sell bounds make Series.between return all False.
@@ -135,7 +148,13 @@ def main():
     collection=[]; results=[]; logs=[]
     for sym in chosen:
         print("Collecting",sym,"from",a.start)
-        meta=collect(sym,start,end,data); collection.append(meta); frame=pd.read_csv(meta["file"])
+        probe_end=min(start+24*60*60*1000-1,end)
+        probe=get("/quote/v1/klines",{"symbol":sym,"interval":"5m","startTime":start,"endTime":probe_end,"limit":1000})
+        if isinstance(probe,dict): probe=probe.get("data",[])
+        probe_count=len(probe) if isinstance(probe,list) else 0
+        meta=collect(sym,start,end,data)
+        meta["requested_start_probe_bars_24h"]=probe_count
+        collection.append(meta); frame=pd.read_csv(meta["file"])
         for name,fix in (("upstream_defaults",False),("corrected_sell_range",True)):
             metrics,trades=backtest(frame,fix,a.fee,a.slippage); results.append({"symbol":sym,"variant":name,**metrics})
             for t in trades: t.update({"symbol":sym,"variant":name}); logs.append(t)
@@ -150,7 +169,12 @@ def main():
           "profit_factor":gp/gl if gl else (None if gp==0 else "Infinity"),
           "mean_symbol_return_pct":sum(x["net_return_pct"] for x in rs)/max(1,len(rs)),
           "fee_per_side":a.fee,"slippage_per_side":a.slippage,"funding_included":False,"leverage":1})
+    complete=all(x["first_utc"]<=datetime.fromtimestamp((start+STEP)/1000,timezone.utc).isoformat() and
+                 x["requested_start_probe_bars_24h"]>0 for x in collection)
     report={"strategy":"UniversalMACD","timeframe":"5m",
+      "coverage_complete_for_requested_range":complete,
+      "backtest_valid_for_full_period_decision":complete,
+      "coverage_warning":None if complete else "Toobit public 5m endpoint did not provide the requested historical start window; reported metrics are exploratory only and must not be used to approve the strategy.",
       "source":"https://github.com/freqtrade/freqtrade-strategies/blob/main/user_data/strategies/UniversalMACD.py",
       "data_source":"Toobit public USDT-M /quote/v1/klines","start_utc":a.start,
       "end_utc":datetime.fromtimestamp(end/1000,timezone.utc).isoformat(),
