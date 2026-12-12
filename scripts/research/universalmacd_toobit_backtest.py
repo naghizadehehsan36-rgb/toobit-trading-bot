@@ -137,7 +137,7 @@ def backtest(df,corrected,fee,slip):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--start",default="2022-01-01"); p.add_argument("--end")
+    p.add_argument("--start",default="2022-02-22"); p.add_argument("--end")
     p.add_argument("--symbols",default=",".join(DEFAULTS))
     p.add_argument("--fee",type=float,default=.0006); p.add_argument("--slippage",type=float,default=.0005)
     p.add_argument("--data-dir",default="artifacts/universalmacd/data"); p.add_argument("--out-dir",default="artifacts/universalmacd")
