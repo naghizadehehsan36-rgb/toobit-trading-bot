@@ -1,0 +1,46 @@
+name: UniversalMACD Toobit 5m research backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "UTC start date (YYYY-MM-DD)"
+        required: true
+        default: "2022-01-01"
+      symbols:
+        description: "Comma-separated Toobit USDT-M underlyings"
+        required: true
+        default: "BTC,ETH,SOL,XRP,DOGE,LINK,ADA,LTC,AVAX,TRX,SUI,HBAR"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: universalmacd-toobit-research
+  cancel-in-progress: false
+
+jobs:
+  collect-and-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip pandas requests
+      - name: Collect Toobit 5m candles and run both backtests
+        run: |
+          python scripts/research/universalmacd_toobit_backtest.py \
+            --start "${{ inputs.start_date }}" \
+            --symbols "${{ inputs.symbols }}"
+      - name: Upload datasets and reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: universalmacd-toobit-5m-${{ github.run_id }}
+          path: artifacts/universalmacd/
+          if-no-files-found: error
+          retention-days: 30
