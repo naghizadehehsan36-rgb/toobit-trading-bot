@@ -32,7 +32,7 @@ def load_symbol(sym,start_ms,end_ms):
     pair=sym+"USDT"; parts=[]; missing=[]
     start=pd.to_datetime(start_ms,unit="ms",utc=True)
     end=pd.to_datetime(end_ms,unit="ms",utc=True)
-    months=pd.period_range(start=start.tz_localize(None).to_period("M"),end=end.tz_localize(None).to_period("M"),freq="M")
+    months=pd.period_range(start=start.tz_localize(None).to_period("M"),end=end.tz_localize(None).to_period("M"),freq="M")\n    current_month=pd.Timestamp.now(tz="UTC").to_period("M")\n    months=[m for m in months if m < current_month]
     for m in months:
         ym=str(m)
         url=f"{BASE}/data/futures/um/monthly/klines/{pair}/5m/{pair}-5m-{ym}.zip"
