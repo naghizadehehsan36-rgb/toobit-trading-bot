@@ -36,10 +36,13 @@ jobs:
       - name: Install research dependencies
         run: python -m pip install --upgrade pip pandas requests
       - name: Collect Toobit 5m candles and run both backtests
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          SYMBOLS: ${{ inputs.symbols }}
         run: |
           python scripts/research/universalmacd_toobit_backtest.py \
-            --start "${{ inputs.start_date }}" \
-            --symbols "${{ inputs.symbols }}"
+            --start "${START_DATE:-2022-01-01}" \
+            --symbols "${SYMBOLS:-BTC,ETH,SOL,XRP,DOGE,LINK,ADA,LTC,AVAX,TRX,SUI,HBAR}"
       - name: Upload datasets and reports
         uses: actions/upload-artifact@v4
         with:
