@@ -144,6 +144,28 @@ def main():
     a=p.parse_args(); start=int(pd.Timestamp(a.start,tz="UTC").timestamp()*1000)
     end=int((pd.Timestamp(a.end,tz="UTC")+pd.Timedelta(days=1)).timestamp()*1000)-1 if a.end else (int(time.time()*1000)//STEP)*STEP-1
     out=Path(a.out_dir); data=Path(a.data_dir); out.mkdir(parents=True,exist_ok=True)
+    # Six-month availability diagnostics across Toobit price feeds.
+    probe_start=int((pd.Timestamp.now(tz="UTC")-pd.DateOffset(months=6)).timestamp()*1000)
+    probe_end=end
+    diagnostics=[]
+    probes=[
+      ("futures_last_price","/quote/v1/klines",{"symbol":"BTC-SWAP-USDT","interval":"5m","startTime":probe_start,"endTime":probe_end,"limit":1000}),
+      ("spot_last_price","/quote/v1/klines",{"symbol":"BTCUSDT","interval":"5m","startTime":probe_start,"endTime":probe_end,"limit":1000}),
+      ("futures_mark_price","/quote/v1/markPrice/klines",{"symbol":"BTC-SWAP-USDT","interval":"5m","from":probe_start,"to":probe_end,"limit":2000}),
+      ("futures_index_price","/quote/v1/index/klines",{"symbol":"BTCUSDT","interval":"5m","from":probe_start,"to":probe_end,"limit":2000})
+    ]
+    for label,path,params in probes:
+        try:
+            result=get(path,params)
+            rows=result.get("data",result.get("list",[])) if isinstance(result,dict) else result
+            diagnostics.append({"feed":label,"first_page_rows":len(rows) if isinstance(rows,list) else 0,
+              "first_open":(rows[0].get("time") if rows and isinstance(rows[0],dict) else (rows[0][0] if rows and isinstance(rows[0],list) else None)),
+              "six_month_start_utc":datetime.fromtimestamp(probe_start/1000,timezone.utc).isoformat(),
+              "requested_end_utc":datetime.fromtimestamp(probe_end/1000,timezone.utc).isoformat(),"error":None})
+        except Exception as e:
+            diagnostics.append({"feed":label,"first_page_rows":0,"error":str(e)})
+    (out/"six_month_feed_diagnostics.json").write_text(json.dumps(diagnostics,indent=2),encoding="utf-8")
+    print("SIX_MONTH_FEED_DIAGNOSTICS",json.dumps(diagnostics))
     chosen=symbols_for([x.strip().upper() for x in a.symbols.split(",") if x.strip()])
     collection=[]; results=[]; logs=[]
     for sym in chosen:
