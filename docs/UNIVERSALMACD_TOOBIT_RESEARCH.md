@@ -29,9 +29,19 @@ GitHub Actions → "UniversalMACD Toobit 5m research backtest" → Run workflow.
 No API keys or secrets are required. The ZIP artifact contains datasets and reports.
 
 
-## Coverage gate
-The report probes the first requested UTC day directly and records whether it is available.
-A backtest with incomplete requested-range coverage is explicitly marked exploratory
-and invalid for a strategy approval decision. The Toobit endpoint has so far returned
-only approximately 3,500 5m candles per contract in our first retrieval; the exact
-historical limit is being verified rather than assumed.
+## Coverage gate and current finding (2026-12-12)
+The workflow probes four official Toobit public feeds: USDT-M last price, spot last
+price, futures mark price, and futures index price. It also requests one-day historical
+windows ending on 2026-06-12, 2026-08-12, 2026-10-12, and 2026-11-12.
+
+The first-page six-month probes returned recent data rather than the requested start.
+All 16 exact historical-window probes (4 feeds × 4 dates) returned zero rows. The
+USDT-M 5m collector consequently retrieved 3,499 candles per contract, covering only
+2026-11-30 03:00 UTC through 2026-12-12 06:30 UTC. There are no gaps in that short
+window, but it is not six months of history.
+
+The report therefore sets both `coverage_complete_for_requested_range` and
+`backtest_valid_for_full_period_decision` to false. The 12-day metrics are exploratory
+only and must not be used to approve or deploy UniversalMACD. Do not silently substitute
+1h/12h candles because that changes the tested strategy timeframe. A genuine six-month
+5m Toobit dataset (for example, an exchange-provided historical export) is still required.
