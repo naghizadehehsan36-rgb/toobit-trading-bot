@@ -1,4 +1,4 @@
-name: Toobit isolated three-strategy preview
+name: Toobit isolated four-strategy preview
 
 on:
   workflow_dispatch:
