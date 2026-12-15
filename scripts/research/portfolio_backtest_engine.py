@@ -99,7 +99,7 @@ def curve_metrics(returns: list[float], dates: list[date]) -> dict:
 def trade_profit_factor(values: list[float]) -> float | None:
     wins = sum(x for x in values if x > 0)
     losses = -sum(x for x in values if x < 0)
-    return wins / losses if losses else (None if not wins else float("inf"))
+    return wins / losses if losses else None
 
 
 def correlation(a: list[float], b: list[float]) -> float | None:
