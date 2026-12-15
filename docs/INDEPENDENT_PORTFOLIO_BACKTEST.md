@@ -72,3 +72,20 @@ can be certified.
 The ST_BB, DONCHIAN and REG_DIVERGENCE adapters remain pending. Do not combine
 partial adapter files into the four-strategy portfolio input until all four
 have the same validated daily index and comparable equity accounting.
+
+
+## Verified native strategy contracts (source inspection)
+
+The following source-level rules were checked against the strategy modules on the PR base commit. They are replay requirements, not newly introduced portfolio rules.
+
+- **ST_BB:** long-only daily signals; 1x gross exposure; maximum 20% notional per symbol; equal target allocation across active symbols, capped at 20%; signal-false exits; 20% rebalance band; no fixed TP/SL. The strategy's own order path caps adverse execution slippage at 0.045%. A replay must model close/reopen rebalances, not treat each signal transition as an independent fixed-size trade.
+- **DONCHIAN:** long and short; 20/55/100 Donchian horizons with at least two aligned votes; inverse-ATR target weights capped at 20% per symbol; 1x maximum gross exposure; positions exit when the two-of-three alignment is lost. The strategy order path also caps adverse execution slippage at 0.045%. Replays must preserve daily session alignment and recompute active-symbol weights at each completed session.
+- **B_BALANCED:** the adapter uses the production runner's MarketBar, BBalancedRunner.warmup() and tick() interface. Its native TradeRecord includes trade_id, entry/exit timestamps, entry type, actual_frac, gross/funding/cost/net PnL and exit reason. The current adapter exports completed-trade results only; open-trade mark-to-market and daily equity are still missing.
+
+## Accounting gates before portfolio results
+
+1. Convert each strategy's native position sizing to return on its own starting equity, including the strategy's leverage/notional multiplier exactly once.
+2. Use next executable bar prices for signal-driven orders; apply the strategy's documented fee and slippage assumptions. Do not treat the live slippage cap as proof of a historical fill price.
+3. Mark open positions to market on every shared daily timestamp. Keep realized and unrealized PnL separate; include funding only for settlements actually covered by the historical funding file.
+4. Rebalance the four-account portfolio only at the declared portfolio level. Do not silently transfer capital between isolated live strategy accounts.
+5. Report both the common-overlap window and each strategy's own available-history window. Never extend a shorter data series with fabricated prices or returns.
