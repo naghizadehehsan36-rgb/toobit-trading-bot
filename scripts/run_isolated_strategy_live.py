@@ -15,6 +15,7 @@ EXPECTED = {
     "ST_BB": {"user_id": "298058271", "strategy_id": "supertrend_bollinger"},
     "DONCHIAN": {"user_id": "129879917", "strategy_id": "ensemble_trend_following"},
     "B_BALANCED": {"user_id": "56479424", "strategy_id": "b_balanced_3x"},
+    "REG_DIVERGENCE": {"user_id": "524026065", "strategy_id": "regression_divergence"},
 }
 
 
