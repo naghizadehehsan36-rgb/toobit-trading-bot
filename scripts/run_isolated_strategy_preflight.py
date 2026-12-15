@@ -8,7 +8,7 @@ from toobit.client import ToobitFuturesClient
 from toobit.sizing import contract_quantity_rules
 from toobit.supertrend_bollinger import UNIVERSE_UNDERLYINGS
 D=Decimal
-EXPECTED={"ST_BB":{"user_id":"298058271","strategy_id":"supertrend_bollinger"},"DONCHIAN":{"user_id":"129879917","strategy_id":"ensemble_trend_following"},"B_BALANCED":{"user_id":"56479424","strategy_id":"b_balanced_3x"}}
+EXPECTED={"ST_BB":{"user_id":"298058271","strategy_id":"supertrend_bollinger"},"DONCHIAN":{"user_id":"129879917","strategy_id":"ensemble_trend_following"},"B_BALANCED":{"user_id":"56479424","strategy_id":"b_balanced_3x"},"REG_DIVERGENCE":{"user_id":"524026065","strategy_id":"regression_divergence"}}
 DONCHIAN_UNIVERSE=("BTC","DOGE","ETH","HYPE","LINK","SOL","SUI","VVV","XPL","XRP","ZEC")
 B_SYMBOL="BTC-SWAP-USDT"
 def dec(value:Any,label:str)->Decimal:
@@ -51,13 +51,13 @@ def main()->int:
  actual_id=str(data.get("userId","")).strip() if isinstance(data,dict) else ""
  if identity.get("code")!=200 or actual_id!=cfg["user_id"]: raise SystemExit(f"FAIL-CLOSED identity mismatch for {account}: expected {cfg['user_id']}, got {actual_id or 'missing'}")
  balances=client.get_futures_balance(); usdt=[r for r in balances if r.get("coin")=="USDT"]
- if len(usdt)!=1: raise RuntimeError(f"{account}: expected exactly one USDT futures balance row")
- available=dec(usdt[0].get("availableBalance"),"availableBalance")
+ if len(usdt)>1: raise RuntimeError(f"{account}: ambiguous multiple USDT futures balance rows")
+ available=dec(usdt[0].get("availableBalance"),"availableBalance") if usdt else D("0")
  if available<0: raise RuntimeError("negative available USDT balance")
  positions=[r for r in client.get_futures_positions() if abs(dec(r.get("position","0"),"position"))>0]
  exchange=client.get_exchange_info()
  contracts={str(r.get("symbol")):r for r in exchange.get("contracts",[]) if isinstance(r,dict) and r.get("status")=="TRADING" and r.get("inverse") is False and r.get("quoteAsset")=="USDT"}
- wanted=set(UNIVERSE_UNDERLYINGS) if account=="ST_BB" else (set(DONCHIAN_UNIVERSE) if account=="DONCHIAN" else {"BTC"})
+ wanted=set(UNIVERSE_UNDERLYINGS) if account=="ST_BB" else (set(DONCHIAN_UNIVERSE) if account=="DONCHIAN" else ({"BTC"} if account=="B_BALANCED" else {"ETH"}))
  selected={s:r for s,r in contracts.items() if underlying(r) in wanted}; missing=sorted(wanted-{underlying(r) for r in selected.values()})
  if missing: raise RuntimeError(f"{account}: missing TRADING USDT linear contracts: {missing}")
  regular=[]; stops=[]; tpsl=[]
@@ -88,6 +88,10 @@ def main()->int:
   symbol_clear=not any(p.get("symbol")==B_SYMBOL for p in positions) and not any(o.get("symbol")==B_SYMBOL for o in regular+stops+tpsl)
   leverage_checks.append({"symbol":B_SYMBOL,"current_leverage":int(lev.get("leverage",0)),"margin_type_preserved":lev.get("marginType"),"required_leverage":3,"risk_tier_max_leverage":tier_max,"risk_tier_supports_strategy":tier_max>=3,"can_configure_before_entry":symbol_clear,"note":"Live executor sets and reads back 3x after risk-tier validation; existing margin mode is preserved"})
   quantity_checks.append({"symbol":B_SYMBOL,"available_balance_usdt":str(available),"target_notional_usdt":str(target),"sizing_rule":"2x available USDT; exchange leverage 3x","mark_price":str(mark),"contract_multiplier":str(multiplier),"minimum_quantity":str(min_valid),"quantity_step":str(step),"rounded_quantity":str(qty),"actual_notional_usdt":str(actual),"minimum_order_notional_usdt":str(minimum_notional),"minimum_upsize_required":minimum_upsize_required,"minimum_upsize_applied":minimum_upsize_applied,"required_margin_and_entry_costs_usdt":str(minimum_margin_and_costs),"minimum_valid":qty>=min_valid,"would_skip_not_upsize":qty<min_valid})
+ elif account=="REG_DIVERGENCE":
+  from toobit.portfolio import _account_metrics, _gross_exposure
+  lev=client.get_account_leverage("ETH-SWAP-USDT")
+  leverage_checks.append({"symbol":"ETH-SWAP-USDT","current_leverage":int(lev.get("leverage",0)),"margin_type_preserved":lev.get("marginType"),"strategy_leverage_rule":"1x gross notional exposure; preserve exchange leverage and margin mode","matches_strategy":True})
  else:
   for symbol in sorted(selected):
    lev=client.get_account_leverage(symbol)
@@ -98,15 +102,24 @@ def main()->int:
  elif account=="DONCHIAN":
   from toobit.ensemble_trend_following import run_scan
   scan=run_scan(client); signal={"daily_session_end_ms":scan["daily_session_end_ms"],"analyzed_contracts":len(scan["signals"]),"active_signals":[{"symbol":x["symbol"],"side":x["side"],"score":x["score"]} for x in scan["active"]]}
- else:
+ elif account=="B_BALANCED":
   from toobit.b_balanced_3x import _closed_bars, SYMBOL
   server,bars=_closed_bars(client); signal={"symbol":SYMBOL,"interval":"1h","server_time_ms":server,"completed_bars_available":len(bars),"latest_closed_bar":bars[-1].timestamp.isoformat()}
+ else:
+  from toobit.regression_divergence import execute as run_regression_preview, SYMBOL as REG_SYMBOL
+  preview=run_regression_preview(client,allow_entries=False,allow_exits=False)
+  signal=preview["signal"]
+  signal["mode"]=preview["mode"]
 
  # Check exchange minimums against the portfolio's sizing budget before a signal arrives.
- if account in {"ST_BB","DONCHIAN"}:
+ if account in {"ST_BB","DONCHIAN","REG_DIVERGENCE"}:
   from toobit.portfolio import _account_metrics, _gross_exposure
-  equity,available_for_sizing=_account_metrics(client,positions)
-  gross_exposure=_gross_exposure(client,positions)
+  if account=="REG_DIVERGENCE" and (not usdt or (available<=0 and not positions)):
+   equity=available_for_sizing=D("0")
+   gross_exposure=D("0")
+  else:
+   equity,available_for_sizing=_account_metrics(client,positions)
+   gross_exposure=_gross_exposure(client,positions)
   gross_capacity=max(D("0"),equity-gross_exposure)
   if account=="ST_BB":
    active_symbols=set(signal.get("active_long_symbols",[]))
@@ -123,7 +136,7 @@ def main()->int:
     quantity_checks.append(quantity_check(symbol,selected[symbol],client.get_mark_price(symbol),budget,
      signal_active=symbol in active_symbols,sizing_rule=rule,
      capacity=min(gross_capacity,available_for_sizing*D("0.95"))))
-  else:
+  elif account=="DONCHIAN":
    from toobit.ensemble_trend_following import _target_weights
    active_rows=scan["active"]
    active_symbols={x["symbol"] for x in active_rows}
@@ -140,12 +153,21 @@ def main()->int:
     quantity_checks.append(quantity_check(symbol,selected[symbol],client.get_mark_price(symbol),budget,
      signal_active=symbol in active_symbols,sizing_rule=rule,
      capacity=min(gross_capacity,available_for_sizing)))
+  else:
+   active_signal=signal.get("signal") in {"LONG","SHORT"}
+   budget=min(equity,available_for_sizing/(D("1")+D("0.0011")))
+   quantity_checks.append(quantity_check("ETH-SWAP-USDT",selected["ETH-SWAP-USDT"],
+    client.get_mark_price("ETH-SWAP-USDT"),budget,signal_active=active_signal,
+    sizing_rule="100% equity notional; 1x gross exposure; reserve entry fee/slippage",
+    capacity=budget))
  blockers=[]
  if positions: blockers.append("Pre-existing positions detected; ownership/state reconciliation required")
  if regular: blockers.append("Pre-existing regular orders detected; ownership reconciliation required")
  if stops or tpsl: blockers.append("Pre-existing conditional orders detected; ownership reconciliation required")
  if account=="ST_BB" and any(not x["can_configure_before_entry"] for x in leverage_checks): blockers.append("ST_BB has contract activity that prevents safe 1x ISOLATED setup")
  if account=="B_BALANCED" and any(not x["risk_tier_supports_strategy"] or not x["can_configure_before_entry"] for x in leverage_checks): blockers.append("B_BALANCED risk tier does not permit 3x or BTC activity prevents safe leverage setup")
+ if account=="REG_DIVERGENCE" and available<=0: blockers.append("No available USDT futures balance; fund/activate the dedicated account before live trading")
+ if account=="REG_DIVERGENCE" and any(not x.get("minimum_valid",True) and x.get("signal_active") for x in quantity_checks): blockers.append("ETH minimum order exceeds the 1x equity-notional capacity")
  if any(not x.get("minimum_valid",True) and (x.get("signal_active") or account=="B_BALANCED") for x in quantity_checks): blockers.append("A current entry candidate cannot meet the Toobit minimum within remaining gross exposure and available-margin capacity")
  report={"account":account,"user_id":actual_id,"strategy_id":strategy_id,"mode":"READ_ONLY_LIVE_PREFLIGHT","live_orders_allowed":False,"orders_submitted":0,"orders_cancelled":0,"positions_modified":0,"available_balance_usdt":str(available),"open_positions":positions,"open_regular_order_count":len(regular),"open_stop_order_count":len(stops),"open_tp_sl_order_count":len(tpsl),"contract_count":len(selected),"missing_contracts":missing,"leverage_checks":leverage_checks,"quantity_checks":quantity_checks,"potential_size_warnings":[x for x in quantity_checks if not x.get("minimum_valid",True) and not x.get("signal_active",False) and account!="B_BALANCED"],"signal_data_check":signal,"blockers":blockers,"ready_for_live_code_review":not blockers,"completed_at_utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
  out=Path(os.environ.get("TOOBIT_PREFLIGHT_REPORT_PATH",f"reports/preflight-{account.lower()}.json")); out.parent.mkdir(parents=True,exist_ok=True); out.write_text(json.dumps(report,indent=2,sort_keys=True),encoding="utf-8")

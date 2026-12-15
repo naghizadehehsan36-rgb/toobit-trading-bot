@@ -1,4 +1,4 @@
-name: Toobit isolated three-strategy preview
+name: Toobit isolated four-strategy preview
 
 on:
   workflow_dispatch:
@@ -35,6 +35,11 @@ jobs:
             api_key_secret: TOOBIT_B_BALANCED_API_KEY
             secret_key_secret: TOOBIT_B_BALANCED_SECRET_KEY
             expected_user_id: "56479424"
+          - account: REG_DIVERGENCE
+            strategy: regression_divergence
+            api_key_secret: TOOBIT_REG_DIVERGENCE_API_KEY
+            secret_key_secret: TOOBIT_REG_DIVERGENCE_SECRET_KEY
+            expected_user_id: "524026065"
     steps:
       - name: Check out repository
         uses: actions/checkout@v7

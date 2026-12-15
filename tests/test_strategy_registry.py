@@ -9,6 +9,7 @@ class StrategyRegistryTests(unittest.TestCase):
         load_builtin_strategies()
         self.assertIn("supertrend_bollinger", list_strategies())
         self.assertIn("ensemble_trend_following", list_strategies())
+        self.assertIn("regression_divergence", list_strategies())
         self.assertTrue(callable(get_strategy_executor("supertrend_bollinger")))
 
     def test_duplicate_strategy_id_fails_closed(self):

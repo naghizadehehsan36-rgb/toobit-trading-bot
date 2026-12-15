@@ -19,6 +19,10 @@ EXPECTED = {
     "ST_BB": {"user_id": "298058271", "strategy_id": "supertrend_bollinger"},
     "DONCHIAN": {"user_id": "129879917", "strategy_id": "ensemble_trend_following"},
     "B_BALANCED": {"user_id": "56479424", "strategy_id": "b_balanced_3x"},
+    "REG_DIVERGENCE": {
+        "user_id": "524026065",
+        "strategy_id": "regression_divergence",
+    },
 }
 
 
@@ -33,6 +37,8 @@ def main() -> int:
     if account not in EXPECTED:
         raise SystemExit("Unknown or missing TOOBIT_ACCOUNT_LABEL")
     expected = EXPECTED[account]
+    if not expected["user_id"]:
+        raise SystemExit(f"Expected Toobit user ID is not configured for {account}")
     strategy_id = os.environ.get("TOOBIT_STRATEGY_ID", "").strip()
     if strategy_id != expected["strategy_id"]:
         raise SystemExit(f"Account/strategy mismatch: {account} cannot run {strategy_id!r}")
@@ -93,6 +99,8 @@ def main() -> int:
     elif strategy_id == "ensemble_trend_following":
         os.environ["TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH"] = state_path
         os.environ.pop("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH", None)
+    elif strategy_id == "regression_divergence":
+        os.environ["TOOBIT_REGRESSION_DIVERGENCE_STATE_PATH"] = state_path
     os.environ["TOOBIT_POSITION_STATE_PATH"] = (
         f".state/{account.lower()}/legacy_positions.json"
     )
