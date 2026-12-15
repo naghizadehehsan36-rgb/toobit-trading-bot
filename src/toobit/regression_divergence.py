@@ -1,11 +1,8 @@
-"""Read-only signal engine for the Binance Regression Divergence system.
+"""Regression Divergence signal engine and isolated Toobit execution lifecycle.
 
-The calculations intentionally mirror the checked-in research backtest:
-ETH-USDT perpetual versus BTC-USDT daily returns, 50-bar rolling regression,
-50-bar divergence normalization, 2-bar smoothing, 30-bar trend breakout,
-10-bar simple ATR, 15-calendar-day maximum holding period and 2.5 ATR
-four-bar trailing stop. Live order execution is deliberately not enabled
-until the dedicated subaccount identity and execution tests are added.
+The signal calculations mirror the checked-in research backtest. Live
+execution is enabled only through the dedicated account runner, after account
+identity verification and with durable order/position reconciliation.
 """
 from __future__ import annotations
 
