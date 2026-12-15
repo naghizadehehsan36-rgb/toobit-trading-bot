@@ -36,30 +36,33 @@ def get_json(path: str, params: dict) -> object:
 
 
 def collect_klines(start_ms: int, end_ms: int) -> list[list]:
+    # Toobit caps a response at 1000 rows and may return only the newest
+    # rows in a broad time range. Query bounded, non-overlapping windows
+    # below that cap instead of relying on a moving startTime cursor.
     rows: dict[int, list] = {}
+    window_ms = 900 * HOUR_MS
     cursor = start_ms
     while cursor < end_ms:
+        window_end = min(cursor + window_ms, end_ms)
         page = get_json("/quote/v1/klines", {
             "symbol": SYMBOL, "interval": "1h", "startTime": cursor,
-            "endTime": end_ms, "limit": 1000,
+            "endTime": window_end, "limit": 1000,
         })
         if not isinstance(page, list):
             raise RuntimeError(f"Unexpected kline response type: {type(page).__name__}")
-        if not page:
-            break
         parsed = sorted((row for row in page if isinstance(row, list) and len(row) >= 6),
                         key=lambda row: int(row[0]))
-        if not parsed:
-            raise RuntimeError("Kline page contained no valid OHLCV rows")
         for row in parsed:
             ts = int(row[0])
-            if start_ms <= ts < end_ms:
+            if cursor <= ts < window_end:
                 rows[ts] = row
-        next_cursor = int(parsed[-1][0]) + HOUR_MS
-        if next_cursor <= cursor:
-            raise RuntimeError("Kline pagination did not advance")
-        cursor = next_cursor
-        time.sleep(0.12)
+        # A bounded window is intentionally smaller than the API's 1000-row
+        # cap. An empty/short response is retained for the final coverage
+        # validation rather than silently advancing with fabricated candles.
+        if len(parsed) > 1000:
+            raise RuntimeError(f"Toobit returned more than 1000 candles for one window: {len(parsed)}")
+        cursor = window_end
+        time.sleep(0.15)
     return [rows[k] for k in sorted(rows)]
 
 
