@@ -53,3 +53,22 @@ python -m unittest discover -s scripts/research -p 'test_portfolio_backtest_engi
 
 The manual GitHub Actions workflow runs tests, validates the input schema, and uploads
 the JSON report. It does not collect data or run strategy adapters.
+
+## Strategy replay adapters
+
+The B_BALANCED adapter is available:
+
+```bash
+python scripts/research/replay_b_balanced_adapter.py --data research-data --out research-data/strategy-adapters
+```
+
+It reuses the production `BBalancedRunner.warmup()/tick()` state machine and
+exports completed trade returns plus exit-date realized daily returns. It
+does not invent daily mark-to-market values. Consequently, its realized-only
+daily series must not be used to claim a mark-to-market maximum drawdown. A
+full intratrade equity adapter remains required before portfolio risk metrics
+can be certified.
+
+The ST_BB, DONCHIAN and REG_DIVERGENCE adapters remain pending. Do not combine
+partial adapter files into the four-strategy portfolio input until all four
+have the same validated daily index and comparable equity accounting.
