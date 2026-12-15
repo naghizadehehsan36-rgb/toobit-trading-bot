@@ -235,9 +235,16 @@ def main() -> int:
                 os.environ["TOOBIT_ENSEMBLE_TREND_FOLLOWING_STATE_PATH"] = str(state_path)
                 os.environ.pop("TOOBIT_SUPERTREND_BOLLINGER_STATE_PATH", None)
                 os.environ["TOOBIT_AUTO_ENTRY_ENABLED"] = "true"
-            else:
+            elif strategy_id == "b_balanced_3x":
                 os.environ["TOOBIT_B_BALANCED_EXECUTION_STATE_PATH"] = str(state_dir / "b_balanced_execution.json")
                 os.environ.pop("TOOBIT_AUTO_ENTRY_ENABLED", None)
+            elif strategy_id == "regression_divergence":
+                os.environ["TOOBIT_REGRESSION_DIVERGENCE_STATE_PATH"] = str(
+                    state_dir / "regression_divergence.json"
+                )
+                os.environ.pop("TOOBIT_AUTO_ENTRY_ENABLED", None)
+            else:
+                raise RuntimeError(f"No live runner configuration for {strategy_id}")
 
             from toobit.strategies import load_builtin_strategies
             from toobit.strategies.registry import get_strategy_executor, list_strategies
