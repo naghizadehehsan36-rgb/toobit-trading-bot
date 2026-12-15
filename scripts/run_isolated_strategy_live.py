@@ -63,6 +63,9 @@ def _signals(result: dict[str, Any]) -> list[str]:
             signals.append(f"{symbol} — {side}")
         else:
             signals.append(str(item))
+    single = result.get("signal")
+    if isinstance(single, dict) and single.get("signal") in {"LONG", "SHORT"}:
+        signals.append(f"{single.get('symbol', '?')} — {single['signal']}")
     for symbol in result.get("active_long_symbols") or []:
         signals.append(f"{symbol} — LONG")
     for event in result.get("events") or []:
