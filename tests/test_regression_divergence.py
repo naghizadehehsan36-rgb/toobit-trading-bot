@@ -240,3 +240,14 @@ class RegressionDivergenceLifecycleTests(unittest.TestCase):
             )
         self.assertIsNone(result)
         self.assertFalse(client.order_called)
+
+
+class RegressionDivergenceExecutionTimingTests(unittest.TestCase):
+    def test_entries_only_allowed_near_next_daily_session_open(self):
+        from toobit.regression_divergence import (
+            MAX_ENTRY_DELAY_MS, _entry_window_is_open,
+        )
+        self.assertTrue(_entry_window_is_open(0))
+        self.assertTrue(_entry_window_is_open(MAX_ENTRY_DELAY_MS))
+        self.assertFalse(_entry_window_is_open(MAX_ENTRY_DELAY_MS + 1))
+        self.assertFalse(_entry_window_is_open(-1))
