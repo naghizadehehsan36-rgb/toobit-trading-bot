@@ -402,18 +402,41 @@ def _close_owned_position(client: Any, state: dict[str, Any], path: str,
     return closed
 
 
+def _regression_account_metrics(client: Any, positions: list[dict[str, Any]]):
+    from decimal import Decimal
+    from .portfolio import _account_metrics
+    balances = client.get_futures_balance()
+    usdt = [row for row in balances if isinstance(row, dict)
+            and str(row.get("coin", "")).upper() == "USDT"]
+    if len(usdt) > 1:
+        raise RuntimeError("multiple USDT futures balance rows; account state is ambiguous")
+    if not usdt:
+        if positions:
+            raise RuntimeError("USDT balance row missing while an exchange position exists")
+        return Decimal("0"), Decimal("0")
+    available = Decimal(str(usdt[0].get("availableBalance", "0")))
+    total = Decimal(str(usdt[0].get("balance", usdt[0].get("walletBalance", "0"))))
+    if not available.is_finite() or not total.is_finite():
+        raise RuntimeError("non-finite USDT futures balance")
+    if not positions and available <= 0 and total <= 0:
+        return Decimal("0"), Decimal("0")
+    return _account_metrics(client, positions)
+
+
 def _open_owned_position(client: Any, state: dict[str, Any], path: str,
                          side: str, session_end_ms: int) -> dict[str, Any] | None:
     import time
     import uuid
     from decimal import Decimal
-    from .portfolio import _account_metrics, _quantity_for_notional
+    from .portfolio import _quantity_for_notional
     from .sizing import contract_quantity_rules
 
     positions = _live_positions(client)
     if positions:
         return None  # Any unowned/manual exposure in this dedicated account blocks entry.
-    equity, available = _account_metrics(client, positions)
+    equity, available = _regression_account_metrics(client, positions)
+    if equity <= 0 or available <= 0:
+        return None
     # Backtest sizing is 100% equity notional at 1x gross exposure. Reserve
     # the specified round-trip fee/slippage budget from available collateral.
     cost_reserve = (Decimal(str(BACKTEST_FEE_PER_SIDE))
@@ -472,8 +495,6 @@ def _open_owned_position(client: Any, state: dict[str, Any], path: str,
 def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
     import os
     from decimal import Decimal
-    from .portfolio import _account_metrics
-
     path = _state_path()
     state = _load_live_state(path)
     market = ToobitMarketData(client)
@@ -565,7 +586,7 @@ def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
             _save_live_state(path, state)
 
     positions_after = _live_positions(client)
-    equity, available = _account_metrics(client, positions_after)
+    equity, available = _regression_account_metrics(client, positions_after)
     return {
         "strategy_id": STRATEGY_ID, "strategy": "Regression Divergence (ETH/BTC)",
         "mode": "REGRESSION_DIVERGENCE_LIVE_RECONCILED",
