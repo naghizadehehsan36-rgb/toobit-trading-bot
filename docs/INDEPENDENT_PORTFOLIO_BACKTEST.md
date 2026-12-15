@@ -90,3 +90,6 @@ The following source-level rules were checked against the strategy modules on th
 3. Mark open positions to market on every shared daily timestamp. Keep realized and unrealized PnL separate; include funding only for settlements actually covered by the historical funding file.
 4. Rebalance the four-account portfolio only at the declared portfolio level. Do not silently transfer capital between isolated live strategy accounts.
 5. Report both the common-overlap window and each strategy's own available-history window. Never extend a shorter data series with fabricated prices or returns.
+
+
+A dedicated manual validation workflow, `.github/workflows/toobit-bbalanced-adapter-validation.yml`, downloads the existing historical-data artifact (default run ID `48005905540`), executes the production B_BALANCED replay, and uploads its daily equity/trade CSVs and report. Run it from Actions before treating the adapter output as validated.
