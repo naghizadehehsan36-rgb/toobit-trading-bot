@@ -1,0 +1,98 @@
+name: Toobit Regression Divergence isolated live
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: toobit-reg-divergence-live
+  cancel-in-progress: false
+
+jobs:
+  regression-divergence-live:
+    if: github.ref == 'refs/heads/main'
+    name: REG_DIVERGENCE / regression_divergence
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Restore latest completed REG_DIVERGENCE state
+        env:
+          GH_TOKEN: \${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .state/REG_DIVERGENCE
+          mapfile -t RUN_IDS < <(gh run list \
+            --workflow toobit-regression-divergence-live.yml \
+            --branch main --limit 100 --json databaseId,status \
+            --jq '.[] | select(.status == "completed") | .databaseId')
+          RESTORED=0
+          for RUN_ID in "\${RUN_IDS[@]}"; do
+            NAMES="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name')"
+            STATE_NAME="reg-divergence-state-$RUN_ID"
+            REPORT_NAME="reg-divergence-report-$RUN_ID"
+            if printf '%s\n' "$NAMES" | grep -Fxq "$STATE_NAME"; then
+              gh run download "$RUN_ID" --name "$STATE_NAME" --dir .state/REG_DIVERGENCE
+              RESTORED=1
+              break
+            fi
+            if printf '%s\n' "$NAMES" | grep -Fxq "$REPORT_NAME"; then
+              echo "::error::Previous run has a report but no durable state artifact; manual reconciliation required."
+              exit 1
+            fi
+          done
+          if [ "$RESTORED" -eq 0 ] && [ "\${#RUN_IDS[@]}" -ge 100 ]; then
+            echo "::error::No trustworthy state artifact found in latest 100 runs."
+            exit 1
+          fi
+
+      - name: Validate source and execute the isolated strategy
+        env:
+          PYTHONPATH: src
+          TOOBIT_ACCOUNT_LABEL: REG_DIVERGENCE
+          TOOBIT_STRATEGY_ID: regression_divergence
+          TOOBIT_API_KEY: \${{ secrets.TOOBIT_REG_DIVERGENCE_API_KEY }}
+          TOOBIT_API_SECRET: \${{ secrets.TOOBIT_REG_DIVERGENCE_SECRET_KEY }}
+          TOOBIT_ACCOUNT_STATE_DIR: .state/REG_DIVERGENCE
+          TOOBIT_REGRESSION_DIVERGENCE_STATE_PATH: .state/REG_DIVERGENCE/regression_divergence.json
+          TOOBIT_LIVE_REPORT_PATH: reports/live-reg-divergence.json
+          TOOBIT_LIVE_TRADING_ENABLED: \${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
+          TELEGRAM_BOT_TOKEN: \${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: \${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m compileall -q src scripts
+          python scripts/run_isolated_strategy_live.py
+
+      - name: Upload durable strategy state
+        if: always() && hashFiles('.state/REG_DIVERGENCE/**') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: reg-divergence-state-\${{ github.run_id }}
+          path: .state/REG_DIVERGENCE/
+          retention-days: 90
+          if-no-files-found: error
+          include-hidden-files: true
+
+      - name: Upload strategy report
+        if: always() && hashFiles('reports/live-reg-divergence.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: reg-divergence-report-\${{ github.run_id }}
+          path: reports/live-reg-divergence.json
+          retention-days: 90
+          if-no-files-found: error
