@@ -62,12 +62,13 @@ The B_BALANCED adapter is available:
 python scripts/research/replay_b_balanced_adapter.py --data research-data --out research-data/strategy-adapters
 ```
 
-It reuses the production `BBalancedRunner.warmup()/tick()` state machine and
-exports completed trade returns plus exit-date realized daily returns. It
-does not invent daily mark-to-market values. Consequently, its realized-only
-daily series must not be used to claim a mark-to-market maximum drawdown. A
-full intratrade equity adapter remains required before portfolio risk metrics
-can be certified.
+It reuses the production `BBalancedRunner.warmup()/tick()` state machine, anchors
+the warmup buffer to a UTC 4h boundary, compounds completed trade PnL, and marks
+an open position to market at each daily close. Entry-side fee/slippage is
+recognized while open; full round-trip costs are booked by the production
+TradeRecord at exit. This adapter has been committed but still requires an
+actual run and independent reconciliation before its equity curve is certified.
+Historical order-book fills are not available.
 
 The ST_BB, DONCHIAN and REG_DIVERGENCE adapters remain pending. Do not combine
 partial adapter files into the four-strategy portfolio input until all four
@@ -80,7 +81,7 @@ The following source-level rules were checked against the strategy modules on th
 
 - **ST_BB:** long-only daily signals; 1x gross exposure; maximum 20% notional per symbol; equal target allocation across active symbols, capped at 20%; signal-false exits; 20% rebalance band; no fixed TP/SL. The strategy's own order path caps adverse execution slippage at 0.045%. A replay must model close/reopen rebalances, not treat each signal transition as an independent fixed-size trade.
 - **DONCHIAN:** long and short; 20/55/100 Donchian horizons with at least two aligned votes; inverse-ATR target weights capped at 20% per symbol; 1x maximum gross exposure; positions exit when the two-of-three alignment is lost. The strategy order path also caps adverse execution slippage at 0.045%. Replays must preserve daily session alignment and recompute active-symbol weights at each completed session.
-- **B_BALANCED:** the adapter uses the production runner's MarketBar, BBalancedRunner.warmup() and tick() interface. Its native TradeRecord includes trade_id, entry/exit timestamps, entry type, actual_frac, gross/funding/cost/net PnL and exit reason. The current adapter exports completed-trade results only; open-trade mark-to-market and daily equity are still missing.
+- **B_BALANCED:** the adapter uses the production runner's MarketBar, BBalancedRunner.warmup() and tick() interface. Its native TradeRecord includes trade_id, entry/exit timestamps, entry type, actual_frac, gross/funding/cost/net PnL and exit reason. The revised adapter marks open positions to market daily and anchors the 4h RSI warmup to UTC boundaries; it still needs a real data run and reconciliation.
 
 ## Accounting gates before portfolio results
 
