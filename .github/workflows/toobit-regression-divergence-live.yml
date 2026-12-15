@@ -30,7 +30,7 @@ jobs:
 
       - name: Restore latest completed REG_DIVERGENCE state
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -40,7 +40,7 @@ jobs:
             --branch main --limit 100 --json databaseId,status \
             --jq '.[] | select(.status == "completed") | .databaseId')
           RESTORED=0
-          for RUN_ID in "\${RUN_IDS[@]}"; do
+          for RUN_ID in "${RUN_IDS[@]}"; do
             NAMES="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name')"
             STATE_NAME="reg-divergence-state-$RUN_ID"
             REPORT_NAME="reg-divergence-report-$RUN_ID"
@@ -54,7 +54,7 @@ jobs:
               exit 1
             fi
           done
-          if [ "$RESTORED" -eq 0 ] && [ "\${#RUN_IDS[@]}" -ge 100 ]; then
+          if [ "$RESTORED" -eq 0 ] && [ "${#RUN_IDS[@]}" -ge 100 ]; then
             echo "::error::No trustworthy state artifact found in latest 100 runs."
             exit 1
           fi
@@ -64,14 +64,14 @@ jobs:
           PYTHONPATH: src
           TOOBIT_ACCOUNT_LABEL: REG_DIVERGENCE
           TOOBIT_STRATEGY_ID: regression_divergence
-          TOOBIT_API_KEY: \${{ secrets.TOOBIT_REG_DIVERGENCE_API_KEY }}
-          TOOBIT_API_SECRET: \${{ secrets.TOOBIT_REG_DIVERGENCE_SECRET_KEY }}
+          TOOBIT_API_KEY: ${{ secrets.TOOBIT_REG_DIVERGENCE_API_KEY }}
+          TOOBIT_API_SECRET: ${{ secrets.TOOBIT_REG_DIVERGENCE_SECRET_KEY }}
           TOOBIT_ACCOUNT_STATE_DIR: .state/REG_DIVERGENCE
           TOOBIT_REGRESSION_DIVERGENCE_STATE_PATH: .state/REG_DIVERGENCE/regression_divergence.json
           TOOBIT_LIVE_REPORT_PATH: reports/live-reg-divergence.json
-          TOOBIT_LIVE_TRADING_ENABLED: \${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
-          TELEGRAM_BOT_TOKEN: \${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: \${{ secrets.TELEGRAM_CHAT_ID }}
+          TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         shell: bash
         run: |
           set -euo pipefail
@@ -82,7 +82,7 @@ jobs:
         if: always() && hashFiles('.state/REG_DIVERGENCE/**') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: reg-divergence-state-\${{ github.run_id }}
+          name: reg-divergence-state-${{ github.run_id }}
           path: .state/REG_DIVERGENCE/
           retention-days: 90
           if-no-files-found: error
@@ -92,7 +92,7 @@ jobs:
         if: always() && hashFiles('reports/live-reg-divergence.json') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: reg-divergence-report-\${{ github.run_id }}
+          name: reg-divergence-report-${{ github.run_id }}
           path: reports/live-reg-divergence.json
           retention-days: 90
           if-no-files-found: error
