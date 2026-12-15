@@ -490,6 +490,12 @@ def _open_owned_position(client: Any, state: dict[str, Any], path: str,
             "order_status": order.get("status")}
 
 
+def _entry_window_is_open(latest_bar_age_ms: int) -> bool:
+    """Only enter within 15 minutes of the completed daily session close."""
+    age = int(latest_bar_age_ms)
+    return 0 <= age <= MAX_ENTRY_DELAY_MS
+
+
 def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
     import os
     from decimal import Decimal
@@ -574,7 +580,7 @@ def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
         # starts are permitted at market; the IOC limit's 0.05% cap bounds drift.
         if signal["session_end_ms"] > state["last_processed_session_ms"]:
             if signal["signal"] in {"LONG", "SHORT"}:
-                if signal["latest_bar_age_ms"] > MAX_ENTRY_DELAY_MS:
+                if not _entry_window_is_open(signal["latest_bar_age_ms"]):
                     skipped.append("next-session-open entry window missed; late entry skipped to preserve backtest timing")
                 else:
                     result = _open_owned_position(client, state, path, signal["signal"],
