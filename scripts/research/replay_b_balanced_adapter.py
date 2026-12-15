@@ -77,7 +77,6 @@ def replay(data_dir: Path, output_dir: Path) -> dict:
     seen_trade_count = 0
     daily_marks: dict[str, float] = {}
     daily_rows = []
-    previous_day = None
 
     for bar in bars[first_execution:]:
         before_state = runner.state.position_state
@@ -112,17 +111,6 @@ def replay(data_dir: Path, output_dir: Path) -> dict:
             marked_equity = open_trade_equity * (1.0 + open_pnl)
         if marked_equity <= 0:
             raise ValueError("B_BALANCED marked equity became non-positive")
-
-        day = bar.timestamp.date().isoformat()
-        daily_marks[day] = marked_equity
-        if previous_day is not None and day != previous_day:
-            prior_equity = daily_marks[previous_day]
-            daily_rows.append({
-                "date": previous_day,
-                "strategy": "B_BALANCED",
-                "net_return": prior_equity / (daily_rows[-1]["_equity"] if daily_rows else 1.0) - 1.0,
-            })
-        previous_day = day
 
     # Convert daily equity marks to daily close-to-close returns.
     daily_rows = []
