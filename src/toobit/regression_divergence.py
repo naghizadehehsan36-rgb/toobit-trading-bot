@@ -416,7 +416,8 @@ def _open_owned_position(client: Any, state: dict[str, Any], path: str,
     equity, available = _account_metrics(client, positions)
     # Backtest sizing is 100% equity notional at 1x gross exposure. Reserve
     # the specified round-trip fee/slippage budget from available collateral.
-    cost_reserve = BACKTEST_FEE_PER_SIDE + BACKTEST_SLIPPAGE_PER_SIDE
+    cost_reserve = (Decimal(str(BACKTEST_FEE_PER_SIDE))
+                    + Decimal(str(BACKTEST_SLIPPAGE_PER_SIDE)))
     capacity = min(equity, available / (Decimal("1") + cost_reserve))
     if capacity <= 0:
         return None
