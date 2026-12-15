@@ -354,6 +354,8 @@ def _reconcile_pending(client: Any, state: dict[str, Any], path: str) -> list[di
             if len(matches) != 1:
                 raise RuntimeError(f"filled order has no unique exchange position: {client_id}")
             row = matches[0]
+            if Decimal(str(row.get("position", "0"))) != executed:
+                raise RuntimeError(f"filled order quantity differs from exchange position: {client_id}")
             state["position"] = {
                 "symbol": SYMBOL, "side": pending["side"],
                 "quantity_contracts": str(row["position"]),
@@ -512,6 +514,8 @@ def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
             else:
                 raise RuntimeError("exchange position ownership mismatch; refusing all mutations")
         else:
+            if len(exchange_positions) != 1:
+                raise RuntimeError("unexpected additional exchange exposure in the dedicated account")
             row = matches[0]
             if Decimal(str(row["position"])) != Decimal(str(owned["quantity_contracts"])):
                 raise RuntimeError("exchange quantity differs from owned state; manual reconciliation required")
@@ -532,6 +536,10 @@ def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
                 close_reason = "2.5 ATR trailing stop above 20-day MA"
             if close_reason:
                 closed.append(_close_owned_position(client, state, path, close_reason))
+                state["last_processed_session_ms"] = max(
+                    int(state["last_processed_session_ms"]), int(signal["session_end_ms"])
+                )
+                _save_live_state(path, state)
 
     if not state.get("position") and not state["pending_orders"]:
         # A fresh signal is entered once per completed session. Late workflow
