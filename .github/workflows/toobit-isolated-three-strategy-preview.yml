@@ -39,7 +39,7 @@ jobs:
             strategy: regression_divergence
             api_key_secret: TOOBIT_REG_DIVERGENCE_API_KEY
             secret_key_secret: TOOBIT_REG_DIVERGENCE_SECRET_KEY
-            expected_user_id: ${{ vars.TOOBIT_REG_DIVERGENCE_USER_ID }}
+            expected_user_id: "524026065"
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -71,7 +71,6 @@ jobs:
           TOOBIT_STRATEGY_ID: ${{ matrix.strategy }}
           TOOBIT_API_KEY: ${{ secrets[matrix.api_key_secret] }}
           TOOBIT_API_SECRET: ${{ secrets[matrix.secret_key_secret] }}
-          TOOBIT_REG_DIVERGENCE_USER_ID: ${{ vars.TOOBIT_REG_DIVERGENCE_USER_ID }}
           TOOBIT_LIVE_TRADING_ENABLED: "false"
           TOOBIT_STRATEGY_STATE_PATH: .state/${{ matrix.account }}/${{ matrix.strategy }}.json
         run: python scripts/run_isolated_strategy_preview.py
