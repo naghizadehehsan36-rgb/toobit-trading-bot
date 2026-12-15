@@ -272,6 +272,8 @@ def _load_live_state(path: str) -> dict[str, Any]:
                     or float(position.get("entry_price", 0)) <= 0
                     or int(position.get("opened_at_ms", 0)) <= 0):
                 raise ValueError("invalid owned position state")
+        if len(state["pending_orders"]) > 1 or (position is not None and state["pending_orders"]):
+            raise ValueError("multiple or conflicting pending/owned positions are not supported")
         for client_id, pending in state["pending_orders"].items():
             if (not isinstance(client_id, str) or not isinstance(pending, dict)
                     or pending.get("client_order_id") != client_id
@@ -366,6 +368,9 @@ def _reconcile_pending(client: Any, state: dict[str, Any], path: str) -> list[di
             }
         elif matches:
             raise RuntimeError(f"zero-fill order unexpectedly has a live position: {client_id}")
+        state["last_processed_session_ms"] = max(
+            int(state["last_processed_session_ms"]), int(pending["session_end_ms"])
+        )
         state["pending_orders"].pop(client_id, None)
         _save_live_state(path, state)
         recovered.append({"client_order_id": client_id, "status": order.get("status"),
@@ -509,6 +514,9 @@ def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
             if not exchange_positions:
                 # The position was closed outside this strategy. Do not invent P/L.
                 state["position"] = None
+                state["last_processed_session_ms"] = max(
+                    int(state["last_processed_session_ms"]), int(signal["session_end_ms"])
+                )
                 _save_live_state(path, state)
                 owned = None
             else:
