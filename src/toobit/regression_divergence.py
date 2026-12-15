@@ -29,6 +29,7 @@ TRAILING_ANCHOR_BARS = 4
 MAX_HOLD_CALENDAR_DAYS = 15
 BACKTEST_FEE_PER_SIDE = 0.0006
 BACKTEST_SLIPPAGE_PER_SIDE = 0.0005
+MAX_ENTRY_DELAY_MS = 15 * 60 * 1000
 
 
 @dataclass(frozen=True)
@@ -556,11 +557,11 @@ def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
             elif side == "SHORT" and signal["short_exit_signal"]:
                 close_reason = "short divergence/trend exit"
             elif (side == "LONG" and signal["latest_close"] < signal["ma_20"]
-                  and signal["latest_close"] <= signal["trailing_stop_long"]):
-                close_reason = "2.5 ATR trailing stop below 20-day MA"
+                  and signal["latest_low"] <= signal["trailing_stop_long"]):
+                close_reason = "2.5 ATR trailing stop touched; daily close below 20-day MA"
             elif (side == "SHORT" and signal["latest_close"] > signal["ma_20"]
-                  and signal["latest_close"] >= signal["trailing_stop_short"]):
-                close_reason = "2.5 ATR trailing stop above 20-day MA"
+                  and signal["latest_high"] >= signal["trailing_stop_short"]):
+                close_reason = "2.5 ATR trailing stop touched; daily close above 20-day MA"
             if close_reason:
                 closed.append(_close_owned_position(client, state, path, close_reason))
                 state["last_processed_session_ms"] = max(
@@ -573,12 +574,15 @@ def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
         # starts are permitted at market; the IOC limit's 0.05% cap bounds drift.
         if signal["session_end_ms"] > state["last_processed_session_ms"]:
             if signal["signal"] in {"LONG", "SHORT"}:
-                result = _open_owned_position(client, state, path, signal["signal"],
-                                              signal["session_end_ms"])
-                if result:
-                    opened.append(result)
+                if signal["latest_bar_age_ms"] > MAX_ENTRY_DELAY_MS:
+                    skipped.append("next-session-open entry window missed; late entry skipped to preserve backtest timing")
                 else:
-                    skipped.append("account exposure or exchange minimum does not fit 1x equity allocation")
+                    result = _open_owned_position(client, state, path, signal["signal"],
+                                                  signal["session_end_ms"])
+                    if result:
+                        opened.append(result)
+                    else:
+                        skipped.append("no USDT balance, external account exposure, or exchange minimum exceeds 1x equity allocation")
             state["last_processed_session_ms"] = int(signal["session_end_ms"])
             _save_live_state(path, state)
 
