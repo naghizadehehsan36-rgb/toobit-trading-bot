@@ -1,0 +1,55 @@
+name: Validate B_BALANCED historical replay adapter
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch containing the adapter code"
+        required: true
+        default: "research/independent-portfolio-backtest-engine"
+      source_run_id:
+        description: "Completed Toobit historical-data workflow run ID"
+        required: true
+        default: "48005905540"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out adapter branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download historical Toobit data artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          mkdir -p research-data
+          gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name toobit-three-strategy-historical-backtest \
+            --dir research-data
+          test -s research-data/toobit_1h_BTC.csv
+          test -s research-data/toobit_funding_BTC.csv
+      - name: Validate and replay production B_BALANCED engine
+        run: |
+          python -m py_compile scripts/research/replay_b_balanced_adapter.py src/toobit/b_balanced_3x.py
+          python scripts/research/replay_b_balanced_adapter.py \
+            --data research-data --out research-data/strategy-adapters
+      - name: Upload B_BALANCED replay outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: b-balanced-daily-equity-replay
+          path: |
+            research-data/strategy-adapters/B_BALANCED_adapter_report.json
+            research-data/strategy-adapters/B_BALANCED_strategy_daily_returns.csv
+            research-data/strategy-adapters/B_BALANCED_strategy_trades.csv
