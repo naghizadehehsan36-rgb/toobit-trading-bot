@@ -58,12 +58,17 @@ def replay(data_dir: Path, output_dir: Path) -> dict:
     )
     if warmup_start is None:
         raise ValueError("no UTC 4h-aligned hourly candle exists in the source data")
-    first_execution = warmup_start + 248
-    if first_execution >= len(bars):
-        raise ValueError("not enough hourly bars after UTC-aligned warmup")
+    first_execution = next(
+        (i for i in range(warmup_start + 84, len(bars))
+         if bars[i].timestamp.hour == 0 and bars[i].timestamp.minute == 0
+         and (i - warmup_start) % 4 == 0),
+        None,
+    )
+    if first_execution is None:
+        raise ValueError("not enough hourly bars to reach a UTC midnight after RSI warmup")
     warmup_bars = bars[warmup_start:first_execution]
-    if len(warmup_bars) != 248:
-        raise AssertionError("unexpected warmup length")
+    if len(warmup_bars) < 84 or len(warmup_bars) % 4:
+        raise AssertionError("warmup length must contain at least 21 aligned 4h samples")
     if any(b.timestamp.hour % 4 for b in warmup_bars[::4]):
         raise AssertionError("RSI warmup sample phase is not UTC 4h-aligned")
 
