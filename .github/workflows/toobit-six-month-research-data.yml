@@ -1,0 +1,44 @@
+name: Toobit six-month research data collection
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Historical window (minimum 180 days)"
+        required: true
+        default: "183"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toobit-six-month-research-data
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Download and validate public Toobit history
+        run: |
+          set -euo pipefail
+          python scripts/collect_toobit_six_month_research_data.py \
+            --days "${{ inputs.days }}" --output research-data
+
+      - name: Upload validated research dataset
+        uses: actions/upload-artifact@v7
+        with:
+          name: toobit-six-month-research-data-${{ github.run_id }}
+          path: research-data/
+          retention-days: 90
+          if-no-files-found: error
