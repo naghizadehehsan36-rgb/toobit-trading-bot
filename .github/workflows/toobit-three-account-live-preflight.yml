@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - main
+      - feature/regression-divergence-strategy
       - feat/isolated-live-preflight-three-accounts
 permissions:
   contents: read
