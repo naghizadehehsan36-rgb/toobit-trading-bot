@@ -52,15 +52,26 @@ def main():
     for interval in ("4h","1d"):
         rows=collect(interval,lo,hi); step=INTERVAL_MS[interval]
         expected=a.days*(6 if interval=="4h" else 1)
-        if len(rows)<expected-4: raise RuntimeError(
-            f"Incomplete {interval} data: {len(rows)} rows, expected about {expected}")
+        minimum=180*(6 if interval=="4h" else 1)
+        if len(rows)<minimum:
+            raise RuntimeError(
+                f"Insufficient {interval} history: {len(rows)} rows; "
+                f"at least {minimum} rows (about 180 days) are required")
         times=[int(r[0]) for r in rows]
         gaps=sum(1 for x,y in zip(times,times[1:]) if y-x!=step)
         if gaps: raise RuntimeError(f"{interval} history has {gaps} missing intervals; refusing to interpolate")
+        actual_days=(times[-1]-times[0])/86_400_000
+        if actual_days<179:
+            raise RuntimeError(f"{interval} actual coverage is only {actual_days:.1f} days; at least 179 days are required")
+        if len(rows)<expected-4:
+            print(f"WARNING: Toobit returned {len(rows)} {interval} candles "
+                  f"(about {actual_days:.1f} days), fewer than the requested "
+                  f"{a.days} days. Backtest will use the actual available window.")
         with (out/f"btc_{interval}.csv").open("w",newline="") as f:
             w=csv.writer(f); w.writerow(["open_time_ms","open","high","low","close","volume"])
             w.writerows(rows)
         manifest["intervals"][interval]={"rows":len(rows),
+          "expected_rows":expected,"actual_coverage_days":round(actual_days,2),
           "first_utc":datetime.fromtimestamp(times[0]/1000,timezone.utc).isoformat(),
           "last_utc":datetime.fromtimestamp(times[-1]/1000,timezone.utc).isoformat(),
           "missing_intervals":gaps}
