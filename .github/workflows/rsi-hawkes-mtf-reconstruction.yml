@@ -1,5 +1,7 @@
 name: RSI Hawkes MTF reconstruction backtest
 on:
+  push:
+    branches: [research/rsi-hawkes-mtf-reconstruction]
   workflow_dispatch:
     inputs:
       days:
@@ -22,7 +24,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: python -m pip install --disable-pip-version-check numpy pandas
+        run: python -m pip install --disable-pip-version-check numpy pandas pytest
+      - name: Compile and smoke-test reconstruction engine
+        run: |
+          python -m py_compile scripts/research/collect_rsi_hawkes_data.py scripts/research/replay_rsi_hawkes_mtf.py
+          python -m pip install --disable-pip-version-check numpy pandas
+          python -m pytest -q tests/research/test_rsi_hawkes_reconstruction.py
       - name: Collect Toobit 4h and daily candles
         run: python scripts/research/collect_rsi_hawkes_data.py --days "${{ inputs.days }}"
       - name: Run disclosed reconstruction
