@@ -104,8 +104,8 @@ def run(four,daily):
       "exit_reason":"stop" if hit else ("opposite_divergence" if opposite else ("trend_flip" if trend_flip else "time"))})
     position=None
   if position is None and pd.notna(row.atr) and pd.notna(row.hawkes_cut) and row.hawkes>=row.hawkes_cut and pd.notna(row.rsi_d) and pd.notna(row.ema_fast) and pd.notna(row.ema_slow):
-   bull=len(lows)>=2 and lows[-1][0]>=i-1 and lows[-1][1]<lows[-2][1] and lows[-1][2]>lows[-2][2]
-   bear=len(highs)>=2 and highs[-1][0]>=i-1 and highs[-1][1]>highs[-2][1] and highs[-1][2]<highs[-2][2]
+   bull=len(lows)>=2 and lows[-1][0]==i-CONFIG["pivot_right"] and lows[-1][1]<lows[-2][1] and lows[-1][2]>lows[-2][2]
+   bear=len(highs)>=2 and highs[-1][0]==i-CONFIG["pivot_right"] and highs[-1][1]>highs[-2][1] and highs[-1][2]<highs[-2][2]
    long_ok=row.close>row.ema_slow and row.ema_fast>row.ema_slow and row.rsi_d>=CONFIG["daily_rsi_long_min"]
    short_ok=row.close<row.ema_slow and row.ema_fast<row.ema_slow and row.rsi_d<=CONFIG["daily_rsi_short_max"]
    side="long" if bull and long_ok else ("short" if bear and short_ok else None)
@@ -125,7 +125,7 @@ def run(four,daily):
  # Metrics on closed trades only.
  vals=np.array([t["net_return"] for t in trades],dtype=float)
  wins=vals[vals>0]; losses=vals[vals<0]
- pf=float(wins.sum()/abs(losses.sum())) if len(losses) else (float("inf") if len(wins) else 0.0)
+ pf=float(wins.sum()/abs(losses.sum())) if len(losses) else (None if len(wins) else 0.0)
  eq=np.cumprod(1+vals) if len(vals) else np.array([1.0])
  peak=np.maximum.accumulate(eq); dd=float(np.min(eq/peak-1)) if len(eq) else 0.0
  report={"strategy":"RSI Divergence + Hawkes + MTF (independent reconstruction)",
