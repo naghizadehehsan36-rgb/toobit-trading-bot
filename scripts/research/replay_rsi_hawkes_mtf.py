@@ -81,15 +81,18 @@ def run(four,daily):
   if position:
    side=position["side"]; stop=position["stop"]; atrv=float(row.atr) if pd.notna(row.atr) else position["atr"]
    if side=="long":
-    position["best"]=max(position["best"],h)
-    position["stop"]=max(stop,position["best"]-CONFIG["trailing_stop_atr"]*atrv)
-    hit=l<=position["stop"]
-    stop_px=o if o<position["stop"] else position["stop"]
+    # Test the stop carried into this bar before updating the trailing stop.
+    hit=l<=stop
+    stop_px=o if o<stop else stop
+    if not hit:
+     position["best"]=max(position["best"],h)
+     position["stop"]=max(stop,position["best"]-CONFIG["trailing_stop_atr"]*atrv)
    else:
-    position["best"]=min(position["best"],l)
-    position["stop"]=min(stop,position["best"]+CONFIG["trailing_stop_atr"]*atrv)
-    hit=h>=position["stop"]
-    stop_px=o if o>position["stop"] else position["stop"]
+    hit=h>=stop
+    stop_px=o if o>stop else stop
+    if not hit:
+     position["best"]=min(position["best"],l)
+     position["stop"]=min(stop,position["best"]+CONFIG["trailing_stop_atr"]*atrv)
    opposite=(side=="long" and len(highs)>=2 and highs[-1][1]>highs[-2][1] and highs[-1][2]<highs[-2][2]) or (side=="short" and len(lows)>=2 and lows[-1][1]<lows[-2][1] and lows[-1][2]>lows[-2][2])
    trend_flip=(side=="long" and pd.notna(row.ema_fast) and row.ema_fast<row.ema_slow) or (side=="short" and pd.notna(row.ema_fast) and row.ema_fast>row.ema_slow)
    timed=i-position["entry_i"]>=CONFIG["max_hold_4h_bars"]
