@@ -63,7 +63,7 @@ def run(four,daily):
  x["hawkes"],x["hawkes_cut"]=build_hawkes(x)
  # Daily values become usable only after the daily candle has closed.
  d=build_daily(daily)
- x=x.reset_index().rename(columns={"time":"bar_time"})
+ x=x.reset_index().rename(columns={x.index.name or "index":"bar_time"})
  x["bar_close_time"]=x.bar_time+pd.Timedelta(hours=4)
  x=pd.merge_asof(x.sort_values("bar_close_time"),d.sort_values("available_at"),
                  left_on="bar_close_time",right_on="available_at",direction="backward")
