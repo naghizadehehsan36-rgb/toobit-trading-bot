@@ -31,7 +31,7 @@ jobs:
           python -m pip install --disable-pip-version-check numpy pandas
           python -m pytest -q tests/research/test_rsi_hawkes_reconstruction.py
       - name: Collect Toobit 4h and daily candles
-        run: python scripts/research/collect_rsi_hawkes_data.py --days "${{ inputs.days }}"
+        run: python scripts/research/collect_rsi_hawkes_data.py --days "${{ inputs.days || '730' }}"
       - name: Run disclosed reconstruction
         run: python scripts/research/replay_rsi_hawkes_mtf.py
       - name: Upload dataset and results
