@@ -10,8 +10,9 @@ from toobit.strategy_state import empty_state as empty_supertrend_state, save_st
 from toobit.ensemble_state import empty_state as empty_ensemble_state, save_state as save_ensemble_state
 
 from toobit.portfolio import (
-    _account_metrics, _gross_exposure, _bot_gross_exposure, _shared_risk_assessment, _quantity_for_notional,
-    run_portfolio_cycle,
+    OrderCapacityError, _account_metrics, _gross_exposure, _bot_gross_exposure,
+    _shared_risk_assessment, _quantity_for_notional,
+    _run_supertrend_bollinger_cycle, run_portfolio_cycle,
 )
 
 
@@ -199,6 +200,42 @@ class SupertrendPortfolioCycleTests(unittest.TestCase):
         client.place_ioc_limit_order.assert_not_called()
         client.get_futures_balance.assert_not_called()
         client.flash_close_position.assert_not_called()
+
+    @patch("toobit.portfolio.run_scan")
+    def test_minimum_order_over_capacity_skips_only_that_symbol_and_continues(self, scan):
+        first = {**self.signal, "symbol": "AAA-SWAP-USDT"}
+        second = {**self.signal, "symbol": "BBB-SWAP-USDT"}
+        scan.return_value = {
+            **self.scan,
+            "all_symbol_signals": [first, second],
+            "all_signal_candidates": [first, second],
+        }
+        submissions = [
+            OrderCapacityError("AAA-SWAP-USDT minimum order exceeds remaining 1x capacity"),
+            {
+                "symbol": "BBB-SWAP-USDT", "executed_quantity": Decimal("1"),
+                "average_entry_price": Decimal("100"),
+            },
+        ]
+        with patch.dict(os.environ, {
+            "TOOBIT_LIVE_TRADING_ENABLED": "true",
+            "TOOBIT_AUTO_ENTRY_ENABLED": "true",
+            "TOOBIT_STRATEGY_ID": "supertrend_bollinger",
+            "TOOBIT_STRATEGY_STATE_PATH": self.state_path,
+        }, clear=False), \
+             patch("toobit.portfolio._open_positions", return_value=[]), \
+             patch("toobit.portfolio._reconcile_legacy_positions", return_value=[]), \
+             patch("toobit.portfolio._account_metrics", return_value=(Decimal("1000"), Decimal("1000"))), \
+             patch("toobit.portfolio._bot_gross_exposure", return_value=Decimal("0")), \
+             patch("toobit.portfolio._gross_exposure", return_value=Decimal("0")), \
+             patch("toobit.portfolio._submit_strategy_order", side_effect=submissions) as submit:
+            result = _run_supertrend_bollinger_cycle(Mock())
+
+        self.assertEqual(result["mode"], "STRATEGY_PORTFOLIO_RECONCILED")
+        self.assertEqual(result["entry_orders_sent"], 1)
+        self.assertEqual(result["not_traded_opportunities"][0]["symbol"], "AAA-SWAP-USDT")
+        self.assertEqual(result["opened_positions"][0]["symbol"], "BBB-SWAP-USDT")
+        self.assertEqual(submit.call_count, 2)
 
     def test_account_metrics_use_equity_and_available_balance(self):
         client = Mock()
