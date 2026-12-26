@@ -2,7 +2,8 @@ name: Toobit Regression Divergence isolated live
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # Best-effort five-minute cadence, offset away from the top of the hour.
+    - cron: "2-57/5 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -70,6 +71,10 @@ jobs:
           TOOBIT_REGRESSION_DIVERGENCE_STATE_PATH: .state/REG_DIVERGENCE/regression_divergence.json
           TOOBIT_LIVE_REPORT_PATH: reports/live-reg-divergence.json
           TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule || '' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         shell: bash

@@ -1,6 +1,7 @@
 import unittest
 from decimal import Decimal
-from scripts.run_isolated_strategy_preflight import quantity_check
+from unittest.mock import Mock
+from scripts.run_isolated_strategy_preflight import b_balanced_tier_check, quantity_check
 
 
 class OrderSizingPreflightTests(unittest.TestCase):
@@ -27,6 +28,14 @@ class OrderSizingPreflightTests(unittest.TestCase):
                                 signal_active=True, sizing_rule="test")
         self.assertFalse(result["minimum_valid"])
         self.assertEqual(Decimal(result["minimum_order_notional_usdt"]), Decimal("100"))
+
+    def test_b_balanced_zero_notional_skips_risk_tier_lookup(self):
+        client = Mock()
+        result = b_balanced_tier_check(client, "BTC-SWAP-USDT", "50000", "0")
+        self.assertEqual(result["risk_tier_check"], "SKIPPED_NO_EXECUTABLE_NOTIONAL")
+        self.assertIsNone(result["risk_tier_max_leverage"])
+        self.assertIsNone(result["risk_tier_supports_strategy"])
+        client.get_leverage_tiers.assert_not_called()
 
     def test_rounds_down_and_never_upsizes_to_exchange_minimum(self):
         contract = {

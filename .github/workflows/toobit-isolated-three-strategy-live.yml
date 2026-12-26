@@ -2,7 +2,8 @@ name: Toobit isolated three-account Live
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # Best-effort five-minute cadence, offset away from the top of the hour.
+    - cron: "2-57/5 * * * *"
   workflow_dispatch:
   push:
     branches:
@@ -95,6 +96,10 @@ jobs:
           TOOBIT_ACCOUNT_STATE_DIR: .state/${{ matrix.account }}
           TOOBIT_LIVE_REPORT_PATH: reports/live-${{ matrix.account }}.json
           TOOBIT_LIVE_TRADING_ENABLED: ${{ vars.TOOBIT_LIVE_TRADING_ENABLED }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule || '' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |

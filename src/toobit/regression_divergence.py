@@ -523,8 +523,10 @@ def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
     target = [target_map[t] for t in common]
     reference = [reference_map[t] for t in common]
     signal = _latest_signal(target, reference)
+    signal["execution_mode"] = "LIVE_EVALUATION"
     signal["bars_available"] = len(common)
     signal["latest_bar_age_ms"] = server_time - signal["session_end_ms"]
+    signal["entry_window_open"] = _entry_window_is_open(signal["latest_bar_age_ms"])
     if signal["latest_bar_age_ms"] < 0 or signal["latest_bar_age_ms"] > 24 * 60 * 60 * 1000 + 5 * 60 * 1000:
         raise RuntimeError("latest completed daily ETH/BTC session is stale or in the future")
 
@@ -576,12 +578,16 @@ def _execute_live(client: ToobitFuturesClient) -> dict[str, Any]:
                 _save_live_state(path, state)
 
     if not state.get("position") and not state["pending_orders"]:
-        # A fresh signal is entered once per completed session. Late workflow
-        # starts are permitted at market; the IOC limit's 0.05% cap bounds drift.
+        # Entry is permitted only during the strategy's fixed 15-minute window.
+        # Delayed GitHub starts never extend that research rule.
         if signal["session_end_ms"] > state["last_processed_session_ms"]:
             if signal["signal"] in {"LONG", "SHORT"}:
-                if not _entry_window_is_open(signal["latest_bar_age_ms"]):
-                    skipped.append("next-session-open entry window missed; late entry skipped to preserve backtest timing")
+                if not signal["entry_window_open"]:
+                    age_minutes = float(signal["latest_bar_age_ms"]) / 60_000
+                    skipped.append(
+                        f"next-session-open entry window missed ({age_minutes:.1f} minutes after close; "
+                        "fixed 15-minute limit); late entry skipped to preserve strategy timing"
+                    )
                 else:
                     result = _open_owned_position(client, state, path, signal["signal"],
                                                   signal["session_end_ms"])

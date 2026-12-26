@@ -54,6 +54,19 @@ def _balance(client: ToobitFuturesClient) -> dict[str, str]:
     return result
 
 
+def _is_zero_balance(balance: dict[str, str] | None) -> bool:
+    if not isinstance(balance, dict) or "available" not in balance:
+        return False
+    values: list[Decimal] = []
+    for key in ("available", "total"):
+        if key in balance:
+            try:
+                values.append(Decimal(str(balance[key]).replace(",", "")))
+            except Exception:
+                return False
+    return bool(values) and all(value <= 0 for value in values)
+
+
 def _signals(result: dict[str, Any]) -> list[str]:
     signals: list[str] = []
     for item in result.get("active_signals") or result.get("signals") or []:
@@ -109,6 +122,17 @@ def _build_message(
         lines.append("💰 موجودی حساب: دریافت نشد")
 
     report = (result or {}).get("strategy_report") or result or {}
+    mode = (result or {}).get("mode") or report.get("mode")
+    if mode:
+        lines.append(f"وضعیت چرخه: {mode}")
+    reason = report.get("reason") or report.get("fatal_error") or (result or {}).get("diagnostic_note")
+    if reason:
+        lines.append(f"توضیح: {str(reason)[:500]}")
+    if _is_zero_balance(balance):
+        lines.append(
+            "⚠️ موجودی USDT حساب صفر است؛ ورود جدید تا تأمین موجودی ممکن نیست. "
+            "کلاینت معاملاتی این ربات مسیر برداشت یا انتقال وجه ندارد."
+        )
     signals = _signals(report)
     lines.append("\n📡 سیگنال‌های خرید و فروش:")
     if signals:
@@ -137,6 +161,19 @@ def _build_message(
         lines.extend(_closed_trade_line(row) if isinstance(row, dict) else f"• {row}" for row in closed[:8])
     else:
         lines.append("• معامله‌ای بسته نشد.")
+
+    skipped = report.get("not_traded_opportunities") or report.get("skipped_opportunities") or []
+    if skipped:
+        lines.append("\n⏭️ فرصت‌های اجرا‌نشده:")
+        for item in skipped[:8]:
+            if isinstance(item, dict):
+                lines.append(f"• {item.get('symbol', '?')} | {item.get('reason', item)}")
+            else:
+                lines.append(f"• {str(item)[:350]}")
+
+    diagnostic_note = (result or {}).get("diagnostic_note")
+    if diagnostic_note and diagnostic_note != reason:
+        lines.append(f"یادداشت تشخیصی: {diagnostic_note}")
 
     lines.append("\n🚨 خطاهای اتصال یا سفارش:")
     if errors:
@@ -182,6 +219,12 @@ def main() -> int:
     report: dict[str, Any] = {
         "account": account, "strategy_id": strategy_id, "timestamp_utc": timestamp,
         "completed": False, "positions_opened": [], "positions_closed": [],
+        "workflow_context": {
+            "run_id": os.environ.get("GITHUB_RUN_ID"),
+            "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+            "event": os.environ.get("GITHUB_EVENT_NAME"),
+            "schedule": os.environ.get("GITHUB_EVENT_SCHEDULE"),
+        },
     }
     errors: list[str] = []
     balance: dict[str, str] | None = None
@@ -211,6 +254,8 @@ def main() -> int:
 
         try:
             balance = _balance(client)
+            if _is_zero_balance(balance):
+                report["balance_status"] = "ZERO_USDT_BALANCE"
         except Exception as exc:
             errors.append(f"خطا در دریافت موجودی: {type(exc).__name__}: {str(exc)[:220]}")
 
@@ -256,8 +301,18 @@ def main() -> int:
             report["orders_submitted"] = int(strategy_report.get("entry_orders_sent", len(strategy_report.get("opened_positions") or [])))
             report["positions_opened"] = strategy_report.get("opened_positions") or strategy_report.get("opened_position") or []
             report["positions_closed"] = strategy_report.get("closed_positions") or strategy_report.get("closed_position") or []
-            report["completed"] = True
-            report["mode"] = strategy_report.get("mode", "LIVE_CYCLE_COMPLETE")
+            strategy_mode = str(strategy_report.get("mode", "LIVE_CYCLE_COMPLETE"))
+            fatal_error = strategy_report.get("fatal_error")
+            if fatal_error or "HALTED" in strategy_mode.upper():
+                halt_reason = str(fatal_error or strategy_mode)
+                errors.append(f"Strategy execution halted: {halt_reason[:450]}")
+                report.update({
+                    "completed": False, "mode": strategy_mode,
+                    "fail_closed": True, "fatal_error": halt_reason[:1200],
+                })
+            else:
+                report["completed"] = True
+                report["mode"] = strategy_mode
     except SystemExit as exc:
         errors.append(f"{str(exc)[:500]}")
         report.update({"mode": "LIVE_CYCLE_ERROR", "completed": False, "fail_closed": True})
@@ -273,6 +328,12 @@ def main() -> int:
             "error_type": type(exc).__name__, "error": str(exc)[:1200],
             "fail_closed": True,
         })
+        if _is_zero_balance(balance) and "account equity must be positive" in str(exc).lower():
+            report["failure_category"] = "ZERO_USDT_EQUITY"
+            report["diagnostic_note"] = (
+                "The exchange returned zero total and available USDT. The strategy failed closed; "
+                "this is an unfunded/withdrawn-account condition, not a bot withdrawal operation."
+            )
 
     report["balance"] = balance
     report["errors"] = errors
