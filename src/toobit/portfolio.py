@@ -24,6 +24,12 @@ from .strategy_state import load_strategy_state, save_strategy_state
 from .position_state import load_position_states, save_position_states
 
 D = Decimal
+
+
+class OrderCapacityError(ValueError):
+    """A deterministic pre-submit sizing rejection; no exchange order was sent."""
+
+
 MAX_ASSET_WEIGHT = D("0.20")
 MAX_GROSS_LEVERAGE = D("1.0")
 REBALANCE_BUFFER = D("0.20")
@@ -194,7 +200,7 @@ def _quantity_for_notional(
     quantity = (raw / step).to_integral_value(rounding=ROUND_DOWN) * step
     if quantity < minimum_valid:
         if minimum_notional > allowed_notional:
-            raise ValueError(
+            raise OrderCapacityError(
                 f"{symbol} minimum order needs {minimum_notional} USDT, "
                 f"but only {allowed_notional} USDT fits remaining gross/margin capacity"
             )
@@ -306,14 +312,16 @@ def _submit_strategy_order(
     existing = _find_position(rows, symbol)
     if existing is not None and existing.get("side") != "LONG":
         raise RuntimeError(f"cannot add a LONG strategy order while {symbol} has an opposite-side position")
-    if existing is None:
-        _ensure_isolated_1x(client, symbol)
-    else:
+    if existing is not None:
         leverage = _d(existing.get("leverage", "0"), "position leverage")
         if leverage > D("1.02"):
             raise RuntimeError(f"{symbol} existing strategy position is not 1x; it must be closed before adding")
     mark = _d(client.get_mark_price(symbol), "mark price")
     quantity = _quantity_for_notional(client, symbol, notional, mark, max_notional=max_notional)
+    # Do not mutate exchange margin/leverage settings for an order that cannot
+    # satisfy the exchange minimum inside the strategy's remaining 1x capacity.
+    if existing is None:
+        _ensure_isolated_1x(client, symbol)
     client_id = "stbb-" + uuid.uuid4().hex[:24]
     state.setdefault("pending_orders", {})[client_id] = {
         "client_order_id": client_id, "symbol": symbol, "side": "LONG",
@@ -617,14 +625,21 @@ def _run_supertrend_bollinger_cycle(
                 desired = min(reduced_target, max(D("0"), equity * MAX_GROSS_LEVERAGE - gross),
                                available * D("0.95"))
                 if desired > 0:
-                    opened = _submit_strategy_order(api, state, symbol, desired)
-                    if opened["executed_quantity"] > 0:
-                        result["rebalanced_positions"].append(opened)
-                        result["entry_orders_sent"] += 1
-                    else:
+                    try:
+                        opened = _submit_strategy_order(api, state, symbol, desired)
+                    except OrderCapacityError as exc:
                         result["not_traded_opportunities"].append({
-                            "symbol": symbol, "reason": "IOC rebalance order was not filled",
+                            "symbol": symbol, "reason": str(exc),
+                            "action": "REBALANCE_REENTRY_SKIPPED",
                         })
+                    else:
+                        if opened["executed_quantity"] > 0:
+                            result["rebalanced_positions"].append(opened)
+                            result["entry_orders_sent"] += 1
+                        else:
+                            result["not_traded_opportunities"].append({
+                                "symbol": symbol, "reason": "IOC rebalance order was not filled",
+                            })
                 else:
                     result["not_traded_opportunities"].append({
                         "symbol": symbol, "reason": "No remaining 1x gross/available-margin capacity after reducing position",
@@ -637,14 +652,20 @@ def _run_supertrend_bollinger_cycle(
                     available * D("0.95"),
                 )
                 if delta > 0:
-                    added = _submit_strategy_order(api, state, symbol, delta, is_add=True)
-                    if added["executed_quantity"] > 0:
-                        result["rebalanced_positions"].append(added)
-                        result["entry_orders_sent"] += 1
-                    else:
+                    try:
+                        added = _submit_strategy_order(api, state, symbol, delta, is_add=True)
+                    except OrderCapacityError as exc:
                         result["not_traded_opportunities"].append({
-                            "symbol": symbol, "reason": "IOC add/rebalance order was not filled",
+                            "symbol": symbol, "reason": str(exc), "action": "ADD_SKIPPED",
                         })
+                    else:
+                        if added["executed_quantity"] > 0:
+                            result["rebalanced_positions"].append(added)
+                            result["entry_orders_sent"] += 1
+                        else:
+                            result["not_traded_opportunities"].append({
+                                "symbol": symbol, "reason": "IOC add/rebalance order was not filled",
+                            })
             continue
 
         # New position: target the exact equal-weight portfolio allocation,
@@ -671,13 +692,20 @@ def _run_supertrend_bollinger_cycle(
                 result["not_traded_opportunities"].append({
                     "symbol": symbol, "reason": "IOC entry was not filled",
                 })
+        except OrderCapacityError as exc:
+            # This rejection is raised before an exchange order is submitted:
+            # skip only this symbol and continue with other valid candidates.
+            result["not_traded_opportunities"].append({
+                "symbol": symbol, "reason": str(exc), "action": "ENTRY_SKIPPED",
+            })
+            continue
         except Exception as exc:
             result["not_traded_opportunities"].append({
                 "symbol": symbol,
                 "reason": f"{type(exc).__name__}: {str(exc)[:180]}",
             })
-            # A failed/ambiguous order ends the cycle: never continue opening
-            # more symbols when account state may be uncertain.
+            # Exchange/API/ambiguous failures still halt the cycle because
+            # order outcome or account state may be uncertain.
             result["mode"] = "STRATEGY_EXECUTION_HALTED"
             result["fatal_error"] = f"Execution halted after {symbol}: {type(exc).__name__}: {str(exc)[:180]}"
             save_strategy_state(state_path, state)
