@@ -123,6 +123,34 @@ class IsolatedLiveRunnerTests(unittest.TestCase):
         self.assertIs(report["completed"], True)
         self.assertEqual(os.environ["TOOBIT_AUTO_ENTRY_ENABLED"], "true")
 
+    def test_strategy_level_halt_fails_the_workflow_instead_of_reporting_success(self):
+        self.configure_environment(
+            account="ST_BB", strategy="supertrend_bollinger", live="true"
+        )
+        client = self.client_for("298058271")
+        executor = Mock(return_value={
+            "mode": "STRATEGY_EXECUTION_HALTED",
+            "fatal_error": "ambiguous exchange execution outcome",
+            "entry_orders_sent": 0, "opened_positions": [], "closed_positions": [],
+        })
+        import toobit.strategies as strategies_package
+        import toobit.strategies.registry as registry_module
+
+        with (
+            patch.object(live_runner, "ToobitFuturesClient", return_value=client),
+            patch.object(live_runner, "_notify", return_value={"status": "sent"}),
+            patch.object(strategies_package, "load_builtin_strategies"),
+            patch.object(registry_module, "list_strategies", return_value=("supertrend_bollinger",)),
+            patch.object(registry_module, "get_strategy_executor", return_value=executor),
+        ):
+            self.assertEqual(live_runner.main(), 1)
+
+        report = json.loads((self.root / "reports" / "ST_BB.json").read_text())
+        self.assertFalse(report["completed"])
+        self.assertTrue(report["fail_closed"])
+        self.assertEqual(report["mode"], "STRATEGY_EXECUTION_HALTED")
+        self.assertTrue(any("Strategy execution halted" in item for item in report["errors"]))
+
     def test_b_balanced_entry_is_counted_in_live_report(self):
         self.configure_environment(
             account="B_BALANCED", strategy="b_balanced_3x", live="true"
