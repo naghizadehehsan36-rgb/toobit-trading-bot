@@ -742,13 +742,40 @@ def execute(
     runner = BBalancedRunner.load(state_path)
     latest = bars[-1]
     no_new_bar = bool(runner.last_bar_ts and latest.timestamp <= runner.last_bar_ts)
+
+    # Reconcile the live exchange before deciding whether a multi-bar catch-up
+    # is unsafe. A position may already have been closed by its exchange-side
+    # catastrophe stop (or by the account owner) while Actions was delayed.
+    # In that case _live_reconcile safely records the exchange-flat state and
+    # historical bars can be replayed without touching live orders. If exposure
+    # remains open, the existing fail-closed multi-bar guard still applies.
+    execution: dict[str, Any] | None = None
+    reconciliation: dict[str, Any] = {"exchange_position": "NOT_CHECKED"}
+    if live_enabled and (allow_entries or allow_exits):
+        execution = _load_execution_state(exec_path)
+        if execution.get("halted"):
+            raise RuntimeError(f"B_balanced_3x execution halted: {execution.get('halt_reason')}")
+        reconciliation = _live_reconcile(api, runner, execution)
+        if reconciliation.get("emergency_close"):
+            runner.save(state_path)
+            _save_execution_state(exec_path, execution)
+            return {
+                "strategy_id": STRATEGY_ID, "mode": "EMERGENCY_FLAT",
+                "symbol": SYMBOL, "reconciliation": reconciliation,
+                "position_state": runner.state.position_state,
+                "live_orders_allowed": False,
+                "reason": "Catastrophe protection could not be restored; position was flattened and no new entry will be attempted this cycle",
+            }
+
     catch_up: list[MarketBar] = []
     if not no_new_bar and runner.last_bar_ts:
         catch_up = _catch_up_bars(api, runner.last_bar_ts, server, bars)
         if len(catch_up) > 1 and runner.state.position_state != "flat":
             raise RuntimeError(
                 "B_balanced_3x missed hourly bars while a position/order is active; "
-                "automatic replay is unsafe and manual exchange reconciliation is required"
+                f"missed_bars={len(catch_up)}, last_processed={_iso(runner.last_bar_ts)}, "
+                f"latest_closed={_iso(latest.timestamp)}; exchange reconciliation completed, "
+                "but replay remains unsafe while BTC exposure or an order is active"
             )
         for missed_bar in catch_up[:-1]:
             runner.tick(missed_bar, allow_entries=False)
@@ -793,20 +820,8 @@ def execute(
             "live_orders_allowed": False,
         }
 
-    execution = _load_execution_state(exec_path)
-    if execution.get("halted"):
-        raise RuntimeError(f"B_balanced_3x execution halted: {execution.get('halt_reason')}")
-    reconciliation = _live_reconcile(api, runner, execution)
-    if reconciliation.get("emergency_close"):
-        runner.save(state_path)
-        _save_execution_state(exec_path, execution)
-        return {
-            "strategy_id": STRATEGY_ID, "mode": "EMERGENCY_FLAT",
-            "symbol": SYMBOL, "reconciliation": reconciliation,
-            "position_state": runner.state.position_state,
-            "live_orders_allowed": False,
-            "reason": "Catastrophe protection could not be restored; position was flattened and no new entry will be attempted this cycle",
-        }
+    if execution is None:
+        execution = _load_execution_state(exec_path)
     if no_new_bar:
         runner.save(state_path)
         _save_execution_state(exec_path, execution)
