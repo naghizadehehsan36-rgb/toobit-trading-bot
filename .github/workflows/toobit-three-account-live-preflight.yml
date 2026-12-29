@@ -1,8 +1,6 @@
 name: Toobit isolated four-account live preflight (read-only)
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "*/5 * * * *"
   pull_request:
     branches:
       - main
