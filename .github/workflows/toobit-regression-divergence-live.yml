@@ -2,8 +2,9 @@ name: Toobit Regression Divergence isolated live
 
 on:
   schedule:
-    # Best-effort five-minute cadence, offset away from the top of the hour.
-    - cron: "2-57/5 * * * *"
+    # GitHub Actions minimum supported cadence: every five minutes.
+    # Stagger this independent account two minutes after the main live workflow.
+    - cron: "3-58/5 * * * *"
   workflow_dispatch:
 
 permissions:
